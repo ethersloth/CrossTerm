@@ -115,6 +115,8 @@ qt_add_executable(CrossTerm
     src/widgets/CommandBar.cpp
     src/widgets/SessionTabWidget.h
     src/widgets/SessionTabWidget.cpp
+    src/widgets/CodeEditor.h
+    src/widgets/CodeEditor.cpp
     src/ui/Theme.h
     src/ui/Theme.cpp
     src/ai/SseParser.h

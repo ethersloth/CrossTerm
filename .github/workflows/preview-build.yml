@@ -23,12 +23,12 @@ jobs:
         run: |
           mkdir -p /tmp/crossterm2-ci-config /tmp/crossterm2-ci-data
           XDG_CONFIG_HOME=/tmp/crossterm2-ci-config XDG_DATA_HOME=/tmp/crossterm2-ci-data \
-            xvfb-run -a dist/CrossTerm-2.0.0-preview.1-linux-x86_64/bin/CrossTerm --smoke-test
+            xvfb-run -a dist/CrossTerm-2.0.0-preview.2-linux-x86_64/bin/CrossTerm --smoke-test
           test -f /tmp/crossterm2-ci-config/EtherSloth/CrossTerm2Preview.conf
       - uses: actions/upload-artifact@v4
         with:
           name: CrossTerm-2-preview-linux-x86_64
-          path: dist/CrossTerm-2.0.0-preview.1-linux-x86_64.tar.gz
+          path: dist/CrossTerm-2.0.0-preview.2-linux-x86_64.tar.gz
           if-no-files-found: error
 
   windows:
@@ -68,9 +68,9 @@ jobs:
           Copy-Item docs/THIRD_PARTY_NOTICES.md dist/windows/notices/
           Copy-Item third_party/monocypher/LICENCE.md dist/windows/notices/Monocypher-LICENCE.md
           Copy-Item third_party/lrzsz/COPYING dist/windows/notices/lrzsz-COPYING
-          Compress-Archive -Path dist/windows/bin,dist/windows/notices,dist/windows/README-TEST-BUILD.md,LICENSE -DestinationPath dist/CrossTerm-2.0.0-preview.1-windows-x64.zip -Force
+          Compress-Archive -Path dist/windows/bin,dist/windows/notices,dist/windows/README-TEST-BUILD.md,LICENSE -DestinationPath dist/CrossTerm-2.0.0-preview.2-windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: CrossTerm-2-preview-windows-x64
-          path: dist/CrossTerm-2.0.0-preview.1-windows-x64.zip
+          path: dist/CrossTerm-2.0.0-preview.2-windows-x64.zip
           if-no-files-found: error

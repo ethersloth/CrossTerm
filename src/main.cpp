@@ -69,7 +69,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName("EtherSloth");
     QApplication::setApplicationName("CrossTerm2Preview");
-    QApplication::setApplicationVersion("2.0.0-preview.1");
+    QApplication::setApplicationVersion("2.0.0-preview.2");
     QGuiApplication::setDesktopFileName(QStringLiteral("crossterm"));
 
     QIcon appIcon;
@@ -86,7 +86,7 @@ int main(int argc, char *argv[])
 
     const QSettings settings;
     Theme::instance().apply(Theme::modeFromString(
-        settings.value(QStringLiteral("global/theme"), QStringLiteral("phosphor")).toString()));
+        settings.value(QStringLiteral("global/theme"), QStringLiteral("vaporwave")).toString()));
 
     app.setWindowIcon(appIcon);
     QApplication::setWindowIcon(appIcon);

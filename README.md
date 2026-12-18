@@ -1,7 +1,10 @@
 # CrossTerm 2.0 Preview
 
-The `cross-term-2` branch is an early test build. It uses separate settings,
-profiles and credential storage from CrossTerm 0.7.6. See
+The `cross-term-2` branch contains the CrossTerm 2.0 preview. It has a dockable
+retro-industrial workstation, local editable code workspace, local host metrics,
+tabbed local/SSH/serial sessions, and opt-in AI assistance. It uses separate settings,
+profiles and credential storage from CrossTerm 0.7.6. Remote file editing and remote
+telemetry are not implemented. See
 [test build instructions](docs/TEST_BUILD.md) and the
 [implementation plan](docs/IMPLEMENTATION_PLAN.md) for verified features and
 current limits. Build the Linux preview with
@@ -15,7 +18,7 @@ CrossTerm is a Qt 6 desktop terminal and connection manager for Windows and Linu
 
 It provides saved connection profiles, tabbed sessions, local shells, SSH sessions, session logging, and ZModem file transfers over SSH.
 
-> **Current status:** Windows is the primary tested and packaged target. Linux support is available but still requires equivalent end-to-end packaging validation.
+> **Current status:** Preview packages are built separately for Windows and Linux. Linux x86_64 has a local preview tar build and a CI smoke test; Windows builds run in CI. This is a preview, not a production release.
 
 ## Highlights
 
@@ -262,7 +265,8 @@ third_party/
 
 ## Current Limitations
 
-- Windows is the current validated package target; Linux packaging requires equivalent end-to-end validation.
+- This preview is not a production release. Windows GUI use and serial hardware checks need hands-on validation.
+- Remote file operations and target-side telemetry are not implemented.
 - Telnet profiles are visible in the UI but are not yet implemented.
 - Port forwarding, SFTP/SCP, macros, and scripting are not yet implemented.
 - The terminal engine supports common shell usage and ANSI output but is not yet a complete xterm emulator.

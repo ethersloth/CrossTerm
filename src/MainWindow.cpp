@@ -13,6 +13,7 @@
 #include "ui/Theme.h"
 #include "widgets/CommandBar.h"
 #include "widgets/SessionTabWidget.h"
+#include "widgets/CodeEditor.h"
 #include "ai/AiAssistantWidget.h"
 
 #include <QAction>
@@ -45,6 +46,12 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QPainter>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QStorageInfo>
+#include <QSaveFile>
+#include <QSysInfo>
+#include <QTimer>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -54,12 +61,21 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QToolButton>
+#include <QToolBar>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <QUuid>
+#include <QFileInfoList>
+#include <QSyntaxHighlighter>
+#include <QTextCharFormat>
 
 #include <functional>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#elif defined(Q_OS_LINUX)
+#include <sys/sysinfo.h>
+#endif
 
 namespace {
 constexpr int RoleKind = Qt::UserRole;
@@ -155,8 +171,9 @@ protected:
 MainWindow::MainWindow(QWidget *parent, std::function<void(const QString &, int)> startupProgress)
     : QMainWindow(parent), m_profileManager(new ProfileManager()), m_secretStore(SecretStore::createSystemStore())
 {
-    setWindowTitle(QStringLiteral("CrossTerm 2.0 Preview"));
-    resize(1200, 760);
+    setWindowTitle(QStringLiteral("CROSSTERM // REMOTE SYSTEMS WORKSTATION"));
+    resize(1560, 960);
+    setWindowIcon(QIcon(QStringLiteral(":/icons/assets/cross_term_logo.png")));
 
     // Load saved profiles; passwords come from the OS keychain when one is available.
     m_profileManager->setSecretStore(m_secretStore.get());
@@ -232,8 +249,37 @@ void MainWindow::refreshSavedCommands(const QString &profileName,
 
 void MainWindow::buildUi()
 {
+    setDockNestingEnabled(true);
+    setDockOptions(QMainWindow::AllowNestedDocks | QMainWindow::AllowTabbedDocks
+                   | QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging);
     m_tabs = new SessionTabWidget(this);
-    setCentralWidget(m_tabs);
+
+    auto *workstationBar = addToolBar(QStringLiteral("CrossTerm Workstation"));
+    workstationBar->setObjectName(QStringLiteral("WorkstationToolbar"));
+    workstationBar->setMovable(false);
+    auto *brand = new QWidget(this);
+    auto *brandLayout = new QHBoxLayout(brand);
+    brandLayout->setContentsMargins(3, 0, 10, 0);
+    brandLayout->setSpacing(7);
+    auto *brandIcon = new QLabel(brand);
+    brandIcon->setPixmap(QPixmap(QStringLiteral(":/icons/assets/cross_term_logo.png"))
+                             .scaled(27, 27, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    brandLayout->addWidget(brandIcon);
+    auto *brandName = new QLabel(QStringLiteral("CROSSTERM  /  ETHERSLOTH"), brand);
+    brandName->setObjectName(QStringLiteral("BrandMark"));
+    brandLayout->addWidget(brandName);
+    workstationBar->addWidget(brand);
+    workstationBar->addSeparator();
+    auto *connectButton = workstationBar->addAction(Theme::icon(Theme::IconKind::Network), QStringLiteral("NEW CONNECTION"));
+    connect(connectButton, &QAction::triggered, this, &MainWindow::onNewSession);
+    auto *shellButton = workstationBar->addAction(Theme::icon(Theme::IconKind::Terminal), QStringLiteral("LOCAL SHELL"));
+    connect(shellButton, &QAction::triggered, this, &MainWindow::onNewLocalShell);
+    auto *projectButton = workstationBar->addAction(Theme::icon(Theme::IconKind::Folder), QStringLiteral("OPEN PROJECT"));
+    connect(projectButton, &QAction::triggered, this, &MainWindow::openProjectFolder);
+    workstationBar->addSeparator();
+    m_workstationStatus = new QLabel(QStringLiteral("●  STANDBY     ·     LOCAL METRICS"), this);
+    m_workstationStatus->setObjectName(QStringLiteral("WorkstationStatus"));
+    workstationBar->addWidget(m_workstationStatus);
 
     connect(m_tabs, &SessionTabWidget::tabCloseRequested,
             this, &MainWindow::closeTab);
@@ -247,6 +293,7 @@ void MainWindow::buildUi()
 
     auto *dock = new QDockWidget(QStringLiteral("Sessions"), this);
     dock->setObjectName(QStringLiteral("SessionsDock"));
+    dock->setWindowTitle(QStringLiteral("01 // CONNECTIONS"));
     dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     m_sessionsDock = dock;
 
@@ -258,7 +305,7 @@ void MainWindow::buildUi()
     auto *titleLayout = new QHBoxLayout(titleBar);
     titleLayout->setContentsMargins(12, 8, 8, 4);
     titleLayout->setSpacing(2);
-    auto *titleLabel = new QLabel(QStringLiteral("Sessions"), titleBar);
+    auto *titleLabel = new QLabel(QStringLiteral("01 // CONNECTIONS"), titleBar);
     titleLabel->setObjectName(QStringLiteral("SessionsTitle"));
     titleLayout->addWidget(titleLabel, 1);
     auto *floatButton = new QToolButton(titleBar);
@@ -305,17 +352,209 @@ void MainWindow::buildUi()
 
     dock->setWidget(sessionsContainer);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
-    resizeDocks({dock}, {280}, Qt::Horizontal);
+    resizeDocks({dock}, {290}, Qt::Horizontal);
 
-    m_aiDock = new QDockWidget(QStringLiteral("AI Assistant"), this);
+    m_projectDock = new QDockWidget(QStringLiteral("02 // PROJECT EXPLORER"), this);
+    m_projectDock->setObjectName(QStringLiteral("ProjectExplorerDock"));
+    auto *projectPanel = new QWidget(m_projectDock);
+    auto *projectLayout = new QVBoxLayout(projectPanel);
+    projectLayout->setContentsMargins(8, 8, 8, 8);
+    auto *openProject = new QPushButton(QStringLiteral("＋  OPEN PROJECT FOLDER"), projectPanel);
+    openProject->setObjectName(QStringLiteral("ProjectOpenButton"));
+    projectLayout->addWidget(openProject);
+    m_projectTree = new QTreeWidget(projectPanel);
+    m_projectTree->setHeaderHidden(true);
+    m_projectTree->setIndentation(16);
+    m_projectTree->setMinimumWidth(250);
+    projectLayout->addWidget(m_projectTree, 1);
+    auto *openFileButton = new QPushButton(QStringLiteral("OPEN FILE…"), projectPanel);
+    projectLayout->addWidget(openFileButton);
+    connect(openProject, &QPushButton::clicked, this, &MainWindow::openProjectFolder);
+    connect(openFileButton, &QPushButton::clicked, this, &MainWindow::openEditorFile);
+    connect(m_projectTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
+        if (item && item->data(0, Qt::UserRole).toBool()) openProjectFile(item->data(0, Qt::UserRole + 1).toString());
+    });
+    m_projectDock->setWidget(projectPanel);
+    addDockWidget(Qt::LeftDockWidgetArea, m_projectDock);
+    splitDockWidget(dock, m_projectDock, Qt::Vertical);
+    resizeDocks({dock, m_projectDock}, {410, 470}, Qt::Vertical);
+
+    m_aiDock = new QDockWidget(QStringLiteral("05 // AI COPILOT"), this);
     m_aiDock->setObjectName(QStringLiteral("AiAssistantDock"));
     m_aiDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     m_aiAssistant = new AiAssistantWidget(m_secretStore.get(), m_aiDock);
+    m_aiAssistant->setEditorContext(
+        [this] { return m_editor ? m_editor->textCursor().selectedText() : QString(); },
+        [this](const QString &completion) {
+            if (!m_editor) return;
+            QTextCursor cursor = m_editor->textCursor();
+            cursor.insertText(completion);
+            m_editor->setTextCursor(cursor);
+            m_editor->setFocus();
+        });
     m_aiDock->setWidget(m_aiAssistant);
     addDockWidget(Qt::RightDockWidgetArea, m_aiDock);
-    resizeDocks({m_aiDock}, {320}, Qt::Horizontal);
+    resizeDocks({m_aiDock}, {310}, Qt::Horizontal);
+
+    m_metricsDock = new QDockWidget(QStringLiteral("04 // SYSTEM INSTRUMENTS"), this);
+    m_metricsDock->setObjectName(QStringLiteral("SystemInstrumentsDock"));
+    auto *instrument = new QWidget(m_metricsDock);
+    auto *instrumentLayout = new QVBoxLayout(instrument);
+    instrumentLayout->setContentsMargins(12, 8, 12, 8);
+    auto *host = new QLabel(QStringLiteral("●  LOCAL WORKSTATION\n   %1 · %2")
+                                .arg(QSysInfo::productType(), QSysInfo::currentCpuArchitecture()), instrument);
+    host->setStyleSheet(QStringLiteral("font-weight:bold; color:#9be1bd"));
+    instrumentLayout->addWidget(host);
+    auto addMetric = [instrument, instrumentLayout](const QString &name, QLabel **valueOut, QProgressBar **barOut) {
+        auto *row = new QWidget(instrument);
+        auto *v = new QVBoxLayout(row);
+        v->setContentsMargins(0, 4, 0, 4);
+        auto *title = new QLabel(QStringLiteral("%1  —").arg(name), row);
+        *valueOut = title;
+        auto *bar = new QProgressBar(row);
+        *barOut = bar;
+        bar->setRange(0, 100); bar->setTextVisible(false); bar->setFixedHeight(7);
+        v->addWidget(title); v->addWidget(bar); instrumentLayout->addWidget(row);
+    };
+    QProgressBar *cpuBar = nullptr, *memoryBar = nullptr, *diskBar = nullptr;
+    addMetric(QStringLiteral("LOCAL CPU LOAD"), &m_cpuMetric, &cpuBar);
+    addMetric(QStringLiteral("LOCAL MEMORY"), &m_memoryMetric, &memoryBar);
+    addMetric(QStringLiteral("LOCAL DISK"), &m_diskMetric, &diskBar);
+    auto *metricNote = new QLabel(QStringLiteral("REMOTE TELEMETRY  ·  NO HOST COLLECTOR CONFIGURED"), instrument);
+    metricNote->setWordWrap(true);
+    instrumentLayout->addWidget(metricNote);
+    instrumentLayout->addStretch();
+    m_metricsDock->setWidget(instrument);
+    addDockWidget(Qt::RightDockWidgetArea, m_metricsDock);
+    splitDockWidget(m_metricsDock, m_aiDock, Qt::Vertical);
+    resizeDocks({m_metricsDock, m_aiDock}, {250, 460}, Qt::Vertical);
+
+    auto *metricsTimer = new QTimer(this);
+    connect(metricsTimer, &QTimer::timeout, this, [this, cpuBar, memoryBar, diskBar] {
+        static quint64 previousTotal = 0, previousIdle = 0;
+        int cpuPercent = -1;
+        bool cpuReadable = false;
+#ifdef Q_OS_LINUX
+        QFile stat(QStringLiteral("/proc/stat"));
+        if (stat.open(QIODevice::ReadOnly)) {
+            cpuReadable = true;
+            const QList<QByteArray> fields = stat.readLine().simplified().split(' ');
+            if (fields.size() >= 5) {
+                quint64 total = 0;
+                for (int i = 1; i < fields.size(); ++i) total += fields[i].toULongLong();
+                const quint64 idle = fields[4].toULongLong() + (fields.size() > 5 ? fields[5].toULongLong() : 0);
+                if (previousTotal && total > previousTotal)
+                    cpuPercent = qBound(0, int(100 * (total - previousTotal - (idle - previousIdle)) / (total - previousTotal)), 100);
+                previousTotal = total; previousIdle = idle;
+            }
+        }
+#elif defined(Q_OS_WIN)
+        FILETIME idleTime{}, kernelTime{}, userTime{};
+        if (GetSystemTimes(&idleTime, &kernelTime, &userTime)) {
+            cpuReadable = true;
+            auto ticks = [](FILETIME t) { return (quint64(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+            const quint64 idle = ticks(idleTime), total = ticks(kernelTime) + ticks(userTime);
+            if (previousTotal && total > previousTotal)
+                cpuPercent = qBound(0, int(100 * (total - previousTotal - (idle - previousIdle)) / (total - previousTotal)), 100);
+            previousTotal = total; previousIdle = idle;
+        }
+#endif
+        if (cpuPercent >= 0) { m_cpuMetric->setText(QStringLiteral("LOCAL CPU LOAD  %1%").arg(cpuPercent)); cpuBar->setValue(cpuPercent); }
+        else { m_cpuMetric->setText(cpuReadable ? QStringLiteral("LOCAL CPU LOAD  sampling baseline")
+                                                : QStringLiteral("LOCAL CPU LOAD  unavailable")); cpuBar->setValue(0); }
+        quint64 totalMemory = 0, availableMemory = 0;
+#ifdef Q_OS_LINUX
+        QFile mem(QStringLiteral("/proc/meminfo"));
+        if (mem.open(QIODevice::ReadOnly)) {
+            const QString contents = QString::fromLatin1(mem.readAll());
+            const QRegularExpression totalMatch(QStringLiteral("(?:^|\\n)MemTotal:\\s*(\\d+)\\s+kB"));
+            const QRegularExpression availableMatch(QStringLiteral("(?:^|\\n)MemAvailable:\\s*(\\d+)\\s+kB"));
+            const auto totalResult = totalMatch.match(contents);
+            const auto availableResult = availableMatch.match(contents);
+            if (totalResult.hasMatch()) totalMemory = totalResult.captured(1).toULongLong() * 1024;
+            if (availableResult.hasMatch()) availableMemory = availableResult.captured(1).toULongLong() * 1024;
+        }
+#elif defined(Q_OS_WIN)
+        MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
+        if (GlobalMemoryStatusEx(&memory)) { totalMemory = memory.ullTotalPhys; availableMemory = memory.ullAvailPhys; }
+#endif
+#if defined(Q_OS_LINUX)
+        if (totalMemory == 0 || availableMemory == 0) {
+            struct sysinfo info{};
+            if (sysinfo(&info) == 0) {
+                const quint64 unit = info.mem_unit ? info.mem_unit : 1;
+                if (totalMemory == 0) totalMemory = quint64(info.totalram) * unit;
+                if (availableMemory == 0) availableMemory = quint64(info.freeram + info.bufferram) * unit;
+            }
+        }
+#endif
+        if (totalMemory) {
+            const int used = int(100 * (totalMemory - availableMemory) / totalMemory);
+            m_memoryMetric->setText(QStringLiteral("LOCAL MEMORY  %1% used · %2 / %3 GiB free")
+                .arg(used).arg(double(availableMemory) / (1024.0 * 1024 * 1024), 0, 'f', 1)
+                .arg(double(totalMemory) / (1024.0 * 1024 * 1024), 0, 'f', 1));
+            memoryBar->setValue(used);
+        } else { m_memoryMetric->setText(QStringLiteral("LOCAL MEMORY  unavailable")); memoryBar->setValue(0); }
+        const QStorageInfo storage(QDir::rootPath());
+        if (storage.isValid() && storage.isReady() && storage.bytesTotal() > 0) {
+            const int used = int(100 * (storage.bytesTotal() - storage.bytesAvailable()) / storage.bytesTotal());
+            m_diskMetric->setText(QStringLiteral("LOCAL ROOT DISK  %1% used · %2 GiB free")
+                .arg(used).arg(double(storage.bytesAvailable()) / (1024.0 * 1024 * 1024), 0, 'f', 1));
+            diskBar->setValue(used);
+        } else { m_diskMetric->setText(QStringLiteral("LOCAL ROOT DISK  unavailable")); diskBar->setValue(0); }
+    });
+    metricsTimer->start(2000);
+
+    auto *editorPage = new QWidget(m_tabs);
+    auto *editorLayout = new QVBoxLayout(editorPage);
+    editorLayout->setContentsMargins(0, 0, 0, 0); editorLayout->setSpacing(0);
+    m_editorHeader = new QLabel(QStringLiteral("  ⌂  WORKSPACE / WELCOME     ·     LOCAL FILE EDITOR") , editorPage);
+    m_editorHeader->setObjectName(QStringLiteral("EditorHeader"));
+    m_editorHeader->setMinimumHeight(37);
+    editorLayout->addWidget(m_editorHeader);
+    m_editor = new CodeEditor(editorPage);
+    m_editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_editor->setFont(QFont(QStringLiteral("Monospace"), 11));
+    m_editor->setPlainText(QStringLiteral("CROSSTERM  /  REMOTE SYSTEMS WORKSTATION\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        "  FIELD CONSOLE                                      SYSTEM   STANDBY\n\n"
+        "  Select a saved connection to open a live terminal.\n"
+        "  Open a local project or source file from the Project Explorer.\n\n"
+        "  QUICK OPERATIONS\n"
+        "  ────────────────────────────────────────────────────────────────────\n"
+        "  Ctrl+N             New SSH / serial connection\n"
+        "  Ctrl+Shift+T       Open local shell\n"
+        "  Ctrl+O             Open local source or configuration file\n\n"
+        "  LOCAL CPU, MEMORY AND DISK METRICS ARE LIVE. REMOTE TELEMETRY REQUIRES A HOST COLLECTOR.\n"
+        "  Local project files can be edited and saved with Ctrl+S.\n\n"
+        "  EtherSloth Systems   /   Engineering console 2.0 preview"));
+    editorLayout->addWidget(m_editor, 1);
+    setCentralWidget(editorPage);
+    m_terminalDock = new QDockWidget(QStringLiteral("03 // TERMINAL SESSIONS"), this);
+    m_terminalDock->setObjectName(QStringLiteral("TerminalSessionsDock"));
+    m_terminalDock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    m_terminalDock->setMinimumHeight(190);
+    m_terminalDock->setWidget(m_tabs);
+    addDockWidget(Qt::BottomDockWidgetArea, m_terminalDock);
+    resizeDocks({m_terminalDock}, {300}, Qt::Vertical);
+    m_saveWorkspaceAction = new QAction(QStringLiteral("Save Workspace File"), this);
+    m_saveWorkspaceAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+S")));
+    addAction(m_saveWorkspaceAction);
+    connect(m_saveWorkspaceAction, &QAction::triggered, this, &MainWindow::saveEditorFile);
+    m_saveWorkspaceAction->setObjectName(QStringLiteral("SaveWorkspaceFile"));
+    connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
+        if (!m_editorPath.isEmpty()) {
+            m_editorHeader->setText(QStringLiteral("  ◈  %1%2")
+                .arg(QFileInfo(m_editorPath).fileName(), m_editor->document()->isModified() ? QStringLiteral("  • MODIFIED") : QString()));
+        }
+    });
     connect(m_tabs, &SessionTabWidget::currentChanged, this, [this](int index) {
         QWidget *page = m_tabs->widget(index);
+        auto *terminal = terminalForPage(page);
+        const bool connected = terminal && terminal->connection() && terminal->connection()->isConnected();
+        m_workstationStatus->setText(connected
+            ? QStringLiteral("●  CONNECTED · %1").arg(page->property("targetLabel").toString())
+            : QStringLiteral("●  STANDBY     ·     LOCAL METRICS"));
         m_aiAssistant->setTarget(page ? page->property("sessionId").toString() : QString(),
                                  page ? page->property("targetLabel").toString() : QString());
     });
@@ -343,6 +582,14 @@ void MainWindow::buildMenus()
 
     auto *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
     viewMenu->addAction(m_aiDock->toggleViewAction());
+    viewMenu->addAction(m_projectDock->toggleViewAction());
+    viewMenu->addAction(m_metricsDock->toggleViewAction());
+    viewMenu->addAction(m_terminalDock->toggleViewAction());
+    auto *openFile = fileMenu->addAction(QStringLiteral("Open Source File…"));
+    openFile->setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
+    connect(openFile, &QAction::triggered, this, &MainWindow::openEditorFile);
+
+    fileMenu->addAction(m_saveWorkspaceAction);
 
     auto *newSession = fileMenu->addAction(QStringLiteral("New &Session..."));
     newSession->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
@@ -386,6 +633,7 @@ void MainWindow::buildMenus()
     sessionMenu->addAction(newLocal);
     sessionMenu->addSeparator();
     sessionMenu->addAction(m_sessionsDock->toggleViewAction());
+    sessionMenu->addAction(m_terminalDock->toggleViewAction());
     m_savedCommandsMenu = sessionMenu->addMenu(QStringLiteral("Saved Commands"));
     connect(m_savedCommandsMenu, &QMenu::aboutToShow, this, [this]() {
         m_savedCommandsMenu->clear();
@@ -1104,6 +1352,7 @@ void MainWindow::onGlobalOptions()
 
     auto *themeMode = new QComboBox(&dialog);
     themeMode->addItem(QStringLiteral("Phosphor"), Theme::modeToString(Theme::Mode::Phosphor));
+    themeMode->addItem(QStringLiteral("Vaporwave · Cyan / Magenta"), Theme::modeToString(Theme::Mode::Vaporwave));
     themeMode->addItem(QStringLiteral("Dark"), Theme::modeToString(Theme::Mode::Dark));
     themeMode->addItem(QStringLiteral("Light"), Theme::modeToString(Theme::Mode::Light));
     themeMode->setCurrentIndex(themeMode->findData(Theme::modeToString(Theme::instance().mode())));
@@ -1345,6 +1594,13 @@ void MainWindow::openProfileSession(const ConnectionProfile &profile)
         }
         m_tabs->setTabIcon(idx, Theme::sessionTabIcon(state));
         m_tabs->setTabToolTip(idx, QStringLiteral("%1 \u2014 %2").arg(name, label));
+        if (m_tabs->currentWidget() == page) {
+            m_workstationStatus->setText(state == Theme::SessionState::Connected
+                ? QStringLiteral("●  CONNECTED · %1").arg(name)
+                : state == Theme::SessionState::Connecting
+                    ? QStringLiteral("●  CONNECTING · %1").arg(name)
+                    : QStringLiteral("●  DISCONNECTED · %1").arg(name));
+        }
     };
     setTabState(Theme::SessionState::Connecting);
 
@@ -1418,6 +1674,89 @@ void MainWindow::onNewLocalShell()
 {
     ConnectionProfile localProfile(QStringLiteral("Local Shell"), ConnectionProfile::ConnectionType::LocalShell);
     openProfileSession(localProfile);
+}
+
+void MainWindow::openEditorFile()
+{
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Open source or configuration file"), m_projectRoot);
+    if (path.isEmpty()) return;
+    openProjectFile(path);
+}
+
+void MainWindow::openProjectFolder()
+{
+    const QString path = QFileDialog::getExistingDirectory(this, QStringLiteral("Open project folder"), m_projectRoot);
+    if (path.isEmpty()) return;
+    m_projectRoot = QDir(path).canonicalPath();
+    m_projectTree->clear();
+    auto *root = new QTreeWidgetItem(m_projectTree, {QFileInfo(m_projectRoot).fileName()});
+    root->setIcon(0, Theme::icon(Theme::IconKind::Folder, Theme::ColorRole::Accent));
+    root->setToolTip(0, m_projectRoot);
+    std::function<void(QTreeWidgetItem *, const QString &, int)> populate =
+        [&](QTreeWidgetItem *parent, const QString &directory, int depth) {
+            if (depth > 5) return;
+            QDir dir(directory);
+            const QFileInfoList entries = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Readable,
+                                                             QDir::DirsFirst | QDir::Name);
+            int count = 0;
+            for (const QFileInfo &entry : entries) {
+                if (entry.fileName() == QStringLiteral(".git") || entry.fileName() == QStringLiteral("node_modules")
+                    || entry.fileName() == QStringLiteral("build") || entry.fileName() == QStringLiteral(".venv")) continue;
+                if (++count > 300) break;
+                auto *item = new QTreeWidgetItem(parent, {entry.fileName()});
+                item->setData(0, Qt::UserRole, !entry.isDir());
+                item->setData(0, Qt::UserRole + 1, entry.absoluteFilePath());
+                item->setIcon(0, Theme::icon(entry.isDir() ? Theme::IconKind::Folder : Theme::IconKind::Info,
+                                             entry.isDir() ? Theme::ColorRole::Accent : Theme::ColorRole::MutedText));
+                if (entry.isDir()) populate(item, entry.absoluteFilePath(), depth + 1);
+            }
+        };
+    populate(root, m_projectRoot, 0);
+    root->setExpanded(true);
+    m_projectDock->show();
+    statusBar()->showMessage(QStringLiteral("Project opened: %1").arg(m_projectRoot), 3500);
+}
+
+void MainWindow::openProjectFile(const QString &path)
+{
+    if (m_editor->document()->isModified()) {
+        const auto answer = QMessageBox::warning(this, QStringLiteral("Unsaved changes"),
+            QStringLiteral("Save changes to %1?").arg(QFileInfo(m_editorPath).fileName()),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        if (answer == QMessageBox::Cancel) return;
+        if (answer == QMessageBox::Save) { saveEditorFile(); if (m_editor->document()->isModified()) return; }
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, QStringLiteral("Open file"), file.errorString());
+        return;
+    }
+    const QByteArray contents = file.readAll();
+    m_editorPath = QFileInfo(path).absoluteFilePath();
+    m_editor->setPlainText(QString::fromUtf8(contents));
+    m_editor->document()->setModified(false);
+    m_editorHeader->setText(QStringLiteral("  ◈  %1  ·  %2")
+        .arg(QFileInfo(path).fileName(), QDir::toNativeSeparators(path)));
+    m_editor->setFocus();
+    statusBar()->showMessage(QStringLiteral("Editing local file: %1").arg(path), 3500);
+}
+
+void MainWindow::saveEditorFile()
+{
+    if (m_editorPath.isEmpty()) {
+        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save source file"), m_projectRoot);
+        if (path.isEmpty()) return;
+        m_editorPath = path;
+    }
+    QSaveFile file(m_editorPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text) || file.write(m_editor->toPlainText().toUtf8()) < 0 || !file.commit()) {
+        QMessageBox::warning(this, QStringLiteral("Save file"), file.errorString());
+        return;
+    }
+    m_editor->document()->setModified(false);
+    m_editorHeader->setText(QStringLiteral("  ◈  %1  ·  %2")
+        .arg(QFileInfo(m_editorPath).fileName(), QDir::toNativeSeparators(m_editorPath)));
+    statusBar()->showMessage(QStringLiteral("Saved %1").arg(m_editorPath), 3000);
 }
 
 void MainWindow::closeCurrentTab()

@@ -12,11 +12,16 @@ class TerminalWidget;
 class QTreeWidgetItem;
 class QLineEdit;
 class QMenu;
+class QAction;
 class ProfileManager;
 class SecretStore;
 class ConnectionProfile;
 class QCloseEvent;
 class AiAssistantWidget;
+class QPlainTextEdit;
+class QLabel;
+class QProgressBar;
+class QTreeWidget;
 
 class MainWindow final : public QMainWindow
 {
@@ -36,6 +41,10 @@ private slots:
     void onGlobalOptions();
     void onNewSession();
     void onNewLocalShell();
+    void openEditorFile();
+    void openProjectFolder();
+    void openProjectFile(const QString &path);
+    void saveEditorFile();
     void closeCurrentTab();
     void closeTab(int index);
 
@@ -62,8 +71,22 @@ private:
     SessionTabWidget *m_tabs = nullptr;
     QDockWidget *m_sessionsDock = nullptr;
     QDockWidget *m_aiDock = nullptr;
+    QDockWidget *m_projectDock = nullptr;
+    QDockWidget *m_metricsDock = nullptr;
+    QDockWidget *m_terminalDock = nullptr;
     AiAssistantWidget *m_aiAssistant = nullptr;
+    QPlainTextEdit *m_editor = nullptr;
+    QTreeWidget *m_projectTree = nullptr;
+    QLabel *m_editorHeader = nullptr;
+    QLabel *m_cpuMetric = nullptr;
+    QLabel *m_memoryMetric = nullptr;
+    QLabel *m_diskMetric = nullptr;
+    QString m_projectRoot;
+    QString m_editorPath;
+    QLabel *m_connectionIndicator = nullptr;
+    QLabel *m_workstationStatus = nullptr;
     QMenu *m_savedCommandsMenu = nullptr;
+    QAction *m_saveWorkspaceAction = nullptr;
     ProfileManager *m_profileManager = nullptr;
     std::unique_ptr<SecretStore> m_secretStore;
 };

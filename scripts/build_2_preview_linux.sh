@@ -4,7 +4,7 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 build_dir="$project_dir/build-linux-preview"
 arch="$(uname -m)"
-package_name="CrossTerm-2.0.0-preview.1-linux-$arch"
+package_name="CrossTerm-2.0.0-preview.2-linux-$arch"
 package_dir="$project_dir/dist/$package_name"
 archive="$project_dir/dist/$package_name.tar.gz"
 

@@ -91,10 +91,21 @@ const ThemeColors &colorsFor(Theme::Mode mode)
         QColor(0x9c, 0xd8, 0xa2),
         QColor(0xda, 0xad, 0x69),
     };
+    static const ThemeColors vaporwave{
+        QColor(0x0b, 0x0b, 0x1c), QColor(0x11, 0x12, 0x24),
+        QColor(0x17, 0x18, 0x2b), QColor(0x0d, 0x0e, 0x20),
+        QColor(0x34, 0x37, 0x4f), QColor(0xd9, 0xd8, 0xe9),
+        QColor(0x8d, 0x91, 0xb0), QColor(0x75, 0xe2, 0xdc),
+        QColor(0x91, 0xf1, 0xeb), QColor(0x0b, 0x0b, 0x1c),
+        QColor(0x27, 0x3b, 0x5b), QColor(0xe1, 0xfb, 0xf8),
+        QColor(0x20, 0x22, 0x3a), QColor(0xf0, 0x72, 0x9a),
+        QColor(0xa4, 0xe2, 0xab), QColor(0xf0, 0xb3, 0x6c),
+    };
     switch (mode) {
     case Theme::Mode::Dark: return dark;
     case Theme::Mode::Light: return light;
     case Theme::Mode::Phosphor: return phosphor;
+    case Theme::Mode::Vaporwave: return vaporwave;
     }
     return phosphor;
 }
@@ -405,6 +416,8 @@ Theme::Mode Theme::modeFromString(const QString &value)
         return Mode::Light;
     if (value.compare(QStringLiteral("phosphor"), Qt::CaseInsensitive) == 0)
         return Mode::Phosphor;
+    if (value.compare(QStringLiteral("vaporwave"), Qt::CaseInsensitive) == 0)
+        return Mode::Vaporwave;
     return Mode::Dark;
 }
 
@@ -414,6 +427,7 @@ QString Theme::modeToString(Mode mode)
     case Mode::Dark: return QStringLiteral("dark");
     case Mode::Light: return QStringLiteral("light");
     case Mode::Phosphor: return QStringLiteral("phosphor");
+    case Mode::Vaporwave: return QStringLiteral("vaporwave");
     }
     return QStringLiteral("dark");
 }
@@ -615,6 +629,24 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 }
 #RunButton:hover { background: @accentHover; border-color: @accentHover; }
 #RunButton:disabled { background: @raised; border-color: @border; color: @mutedText; }
+
+QToolBar#WorkstationToolbar { background: @panel; border: none; border-bottom: 1px solid @border; spacing: 8px; padding: 6px 10px; }
+QToolBar#WorkstationToolbar QToolButton { color: @text; border: 1px solid @border; border-radius: 2px; padding: 6px 10px; font-weight: 600; }
+QToolBar#WorkstationToolbar QToolButton:hover { color: @accent; border-color: @accent; background: @raised; }
+#BrandMark { color: @accent; font-weight: 700; letter-spacing: 2px; }
+#WorkstationStatus { color: @success; font-family: monospace; padding: 0 12px; }
+QDockWidget { color: @accent; font-family: monospace; font-weight: 700; }
+QDockWidget::title { background: @panel; border-bottom: 1px solid @border; padding: 8px 10px; }
+QPlainTextEdit { background: @window; color: @text; border: none; selection-background-color: @selection; selection-color: @selectionText; }
+QTreeView { background: @panel; color: @text; border: 1px solid @border; outline: none; }
+QTreeView::item { padding: 4px 2px; }
+QTreeView::item:hover { background: @hover; }
+QTreeView::item:selected { background: @selection; color: @selectionText; }
+#EditorHeader { background: @raised; color: @accent; border-bottom: 1px solid @border; font-family: monospace; font-weight: 700; padding-left: 8px; }
+#CodeEditor { font-family: monospace; font-size: 11pt; }
+#ProjectOpenButton { border-radius: 2px; border-color: @accent; color: @accent; font-family: monospace; font-weight: 700; }
+QProgressBar { background: @raised; border: 1px solid @border; border-radius: 0; }
+QProgressBar::chunk { background: @accent; }
 )");
 
     // Longest names first so "@selectionText" is not clobbered by "@selection".
