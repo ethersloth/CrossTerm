@@ -125,11 +125,11 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
             <button
               key={p.id}
               className={`provider ${provider === p.id ? 'active' : ''}`}
-              onClick={() => setState({ provider: p.id })}
-              title={p.detail ?? 'Not installed / not configured'}
+              onClick={() => setState(p.available ? { provider: p.id } : { provider: p.id, dialog: { kind: 'ai' } })}
+              title={p.available ? (p.detail ?? '') : `${p.detail ?? 'not set up'}: click to set up`}
             >
               <span className="pn"><span className={`dot ${p.available ? '' : 'off'}`} />{p.name}</span>
-              <span className="pd">{p.available ? p.detail : p.id === 'openai' ? p.detail : 'not installed'}</span>
+              <span className="pd">{p.available ? p.detail : `${p.detail ?? 'not set up'} · set up`}</span>
             </button>
           ))}
         </div>
@@ -141,7 +141,12 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
                 ? prov.id === 'openai'
                   ? `Questions go to ${prov.detail}. Only your question and the context shown above are sent; terminal output never is.`
                   : `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
-                : 'Pick a provider. Codex, Claude Code and Copilot use your own signed-in CLI; an OpenAI-compatible endpoint is set in Settings. Nothing is sent until you ask.'}
+                : 'Pick a provider. Codex, Claude Code and Copilot use your own subscription; an API key works too. Nothing is sent until you ask.'}
+              {!(prov && usable(prov.id)) && (
+                <div style={{ marginTop: 8 }}>
+                  <button className="btn primary tiny" onClick={() => setState({ dialog: { kind: 'ai' } })}>Set up AI accounts…</button>
+                </div>
+              )}
             </div>
           )}
           {msgs.map((m) => (

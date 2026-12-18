@@ -5,55 +5,15 @@ import 'monaco-editor/basic-languages/monaco.contribution';
 import 'monaco-editor/features/register.all';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { backend, blankProfile } from '../backend';
-import { errText, getState, notify, openSession, setState, useStore, type OpenFile, type Theme } from '../store';
+import { errText, getState, notify, openSession, setState, useStore, type OpenFile } from '../store';
 import { chooseProjectFolder } from './Sidebar';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
+import { THEMES, monacoTheme } from '../theme/themes';
+
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
-const syntax: Record<Theme, monaco.editor.IStandaloneThemeData> = {
-  vapor: {
-    base: 'vs-dark', inherit: true,
-    rules: [
-      { token: 'keyword', foreground: 'e070ff' },
-      { token: 'string', foreground: 'ffc77a' },
-      { token: 'comment', foreground: '7f78a8', fontStyle: 'italic' },
-      { token: 'number', foreground: '8cffb4' },
-      { token: 'type', foreground: '6ff2ea' },
-      { token: 'identifier', foreground: 'e6e1ff' },
-      { token: 'delimiter', foreground: 'b9b0e0' },
-    ],
-    colors: {
-      'editor.background': '#0b0a1a', 'editor.foreground': '#e6e1ff',
-      'editorLineNumber.foreground': '#5d5688', 'editorLineNumber.activeForeground': '#6ff2ea',
-      'editor.lineHighlightBackground': '#1a153333', 'editor.selectionBackground': '#e070ff40',
-      'editorCursor.foreground': '#6ff2ea', 'editorGhostText.foreground': '#8b84b8',
-      'editorIndentGuide.background1': '#221c3c', 'editorWidget.background': '#120f26', 'editorWidget.border': '#7d3fb0',
-      'scrollbarSlider.background': '#3a2a5c88',
-    },
-  },
-  phosphor: {
-    base: 'vs-dark', inherit: true,
-    rules: [
-      { token: 'keyword', foreground: 'd7b4d9' },
-      { token: 'string', foreground: 'e7c58e' },
-      { token: 'comment', foreground: '6e8f78', fontStyle: 'italic' },
-      { token: 'number', foreground: 'b9ffcb' },
-      { token: 'type', foreground: '9fe6d6' },
-      { token: 'identifier', foreground: 'e3eed8' },
-    ],
-    colors: {
-      'editor.background': '#09130e', 'editor.foreground': '#e3eed8',
-      'editorLineNumber.foreground': '#4b6a55', 'editorLineNumber.activeForeground': '#8ff0a8',
-      'editor.lineHighlightBackground': '#14302233', 'editor.selectionBackground': '#8ff0a833',
-      'editorCursor.foreground': '#8ff0a8', 'editorGhostText.foreground': '#6e8f78',
-      'editorWidget.background': '#0b1510', 'editorWidget.border': '#3e7a55',
-      'scrollbarSlider.background': '#23402f88',
-    },
-  },
-};
-monaco.editor.defineTheme('ct-vapor', syntax.vapor);
-monaco.editor.defineTheme('ct-phosphor', syntax.phosphor);
+for (const t of THEMES) monaco.editor.defineTheme(`ct-${t.id}`, monacoTheme(t));
 
 const models = new Map<string, monaco.editor.ITextModel>();
 let editor: monaco.editor.IStandaloneCodeEditor | null = null;

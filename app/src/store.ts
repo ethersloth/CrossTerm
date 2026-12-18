@@ -1,9 +1,10 @@
 // Minimal app store (useSyncExternalStore). Every session carries a stable id
 // and an explicit target; nothing routes "to whatever tab is active" implicitly.
 import { useSyncExternalStore } from 'react';
+import { isThemeId, type ThemeId } from './theme/themes';
 import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, Settings, XferEvent } from './backend';
 
-export type Theme = 'vapor' | 'phosphor';
+export type Theme = ThemeId;
 export type Workspace = 'developer' | 'command-center' | 'serial';
 
 export interface Session {
@@ -36,6 +37,7 @@ export type Dialog =
   | { kind: 'profile'; profile: Profile }
   | { kind: 'settings' }
   | { kind: 'import' }
+  | { kind: 'ai' }
   | null;
 
 export interface State {
@@ -72,7 +74,7 @@ const saved = (() => {
 })();
 
 let state: State = {
-  theme: saved.theme === 'phosphor' ? 'phosphor' : 'vapor',
+  theme: isThemeId(saved.theme) ? saved.theme : 'vapor',
   workspace: ['developer', 'command-center', 'serial'].includes(saved.workspace) ? saved.workspace : 'developer',
   crt: saved.crt ?? false,
   info: null,
@@ -136,7 +138,12 @@ export function newSid() {
 export function openSession(open: OpenKind, target: string): string {
   const s = getState();
   let kind: Session['kind'] = open === 'alias' ? 'ssh' : 'local';
-  let label = open === 'alias' ? target : 'Local';
+  const SETUP_LABELS: Record<string, string> = {
+    'codex-install': 'Install ChatGPT Codex', 'codex-login': 'Sign in: ChatGPT Codex',
+    'claude-install': 'Install Claude Code', 'claude-login': 'Sign in: Claude Code',
+    'copilot-install': 'Install GitHub Copilot', 'copilot-login': 'Sign in: GitHub Copilot',
+  };
+  let label = open === 'alias' ? target : open === 'setup' ? SETUP_LABELS[target] ?? 'AI setup' : 'Local';
   let remote: string | undefined = open === 'alias' ? `alias:${target}` : undefined;
   let profileId: string | undefined;
   if (open === 'profile') {

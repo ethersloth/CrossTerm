@@ -172,7 +172,22 @@ export interface Track {
 }
 
 /** `local` = default shell, `profile` = saved profile id, `alias` = ~/.ssh/config host. */
-export type OpenKind = 'local' | 'profile' | 'alias';
+export type OpenKind = 'local' | 'profile' | 'alias' | 'setup';
+
+export interface AiAccount {
+  id: string;
+  name: string;
+  plan: string;
+  package: string;
+  version: string | null;
+  signedIn: boolean | null;
+}
+
+export interface AiAccounts {
+  clis: AiAccount[];
+  npm: string | null;
+  hasKey: boolean;
+}
 
 function sub<T>(event: string, cb: (payload: T) => void): () => void {
   let un: (() => void) | null = null;
@@ -234,6 +249,9 @@ export const backend = {
   onXfer: (sid: string, cb: (e: XferEvent) => void) => sub<XferEvent>(`xfer-${sid}`, cb),
 
   aiProviders: () => invoke<AiProvider[]>('ct_ai_providers'),
+  aiAccounts: () => invoke<AiAccounts>('ct_ai_accounts'),
+  aiModels: () => invoke<string[]>('ct_ai_models'),
+  aiTest: () => invoke<string>('ct_ai_test'),
   aiAsk: (rid: string, provider: string, prompt: string) => invoke<void>('ct_ai_ask', { rid, provider, prompt }),
   aiCancel: (rid: string) => invoke<void>('ct_ai_cancel', { rid }),
   aiComplete: (prefix: string, suffix: string, language: string, path: string) =>

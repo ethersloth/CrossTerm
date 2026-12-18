@@ -91,7 +91,7 @@ function SessionStateBar({ s }: { s: Session }) {
       <span className={`dot ${dotClass(s)}`} />
       <span>{s.state === 'error' ? `Could not open: ${s.error}` : 'Session ended.'}</span>
       <span className="spacer" />
-      <button className="btn primary" onClick={() => reconnect(s.sid)}>Reconnect</button>
+      <button className="btn primary" onClick={() => reconnect(s.sid)}>{s.open === 'setup' ? 'Run again' : 'Reconnect'}</button>
       <button className="btn" onClick={() => closeSession(s.sid)}>Close</button>
     </div>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { THEMES, themeById } from './theme/themes';
 import { backend, blankProfile } from './backend';
 import { activeSession, getState, openSession, sessionProfile, setState, useStore, type Workspace } from './store';
 import { CommandsPanel, ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
@@ -74,7 +75,7 @@ function TitleBar() {
         <button className="iconbtn" title="Command Center 2×2 (Ctrl+2)" onClick={() => setState((s) => ({ workspace: s.workspace === 'command-center' ? 'developer' : 'command-center' }))}><IconSplit /></button>
         <button className="iconbtn" title="Serial Diagnostics (Ctrl+3)" onClick={() => setState({ workspace: 'serial' })}><IconSerial /></button>
         <button className="iconbtn" title={`CRT scanlines ${crt ? 'on' : 'off'}`} onClick={() => setState((s) => ({ crt: !s.crt }))}><IconLayout /></button>
-        <button className="iconbtn" title={`Theme: ${theme} (click to switch)`} onClick={() => setState((s) => ({ theme: s.theme === 'vapor' ? 'phosphor' : 'vapor' }))}><IconPalette /></button>
+        <button className="iconbtn" title={`Theme: ${themeById(theme).name} (click for next; all themes in Settings)`} onClick={() => setState((s) => ({ theme: THEMES[(THEMES.findIndex((t) => t.id === s.theme) + 1) % THEMES.length].id }))}><IconPalette /></button>
         <button className="iconbtn" title="Settings (Ctrl+,)" onClick={() => setState({ dialog: { kind: 'settings' } })}><IconGear /></button>
       </div>
     </header>

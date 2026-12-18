@@ -401,11 +401,13 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
     valid_id(&req.sid)?;
     let profile: Option<Profile> = match req.kind.as_str() {
         "profile" => Some(profiles::find(&st, &req.target)?),
-        "local" | "alias" => None,
+        "local" | "alias" | "setup" => None,
         _ => return Err("unknown session kind".into()),
     };
+    let setup = if req.kind == "setup" { Some(crate::ai::setup_command(&req.target)?) } else { None };
     let label = profile.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| match req.kind.as_str() {
         "alias" => req.target.clone(),
+        "setup" => setup.as_ref().map(|s| s.2.clone()).unwrap_or_default(),
         _ => "Local".into(),
     });
     let log = profile.as_ref().filter(|p| p.log_enabled).and_then(|_| open_log(&st, &label));
@@ -452,6 +454,16 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
         ("local", _) => {
             let mut c = CommandBuilder::new(default_shell());
             c.cwd(&root);
+            (c, None)
+        }
+        // AI account setup: a fixed install or sign-in command, run visibly.
+        ("setup", _) => {
+            let (program, args, _) = setup.clone().ok_or("unknown setup action")?;
+            let mut c = CommandBuilder::new(program);
+            c.args(args);
+            if let Some(h) = crate::home_dir() {
+                c.cwd(h);
+            }
             (c, None)
         }
         ("profile", Some(p)) if p.kind == "local" => {

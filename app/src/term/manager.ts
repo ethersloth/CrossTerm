@@ -5,23 +5,11 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
+import { themeById } from '../theme/themes';
 import { backend } from '../backend';
 import { errText, getState, notify, sessionProfile, setState, updateSession, type Session, type Theme } from '../store';
 
-export const xtermThemes: Record<Theme, Record<string, string>> = {
-  vapor: {
-    background: '#090816', foreground: '#e3dcff', cursor: '#6ff2ea', cursorAccent: '#090816',
-    selectionBackground: '#e070ff55',
-    black: '#1b1730', red: '#ff5f7a', green: '#4cf08c', yellow: '#ffc45e', blue: '#7aa6ff', magenta: '#e070ff', cyan: '#6ff2ea', white: '#d9d2f5',
-    brightBlack: '#5b5385', brightRed: '#ff8aa0', brightGreen: '#8cffb4', brightYellow: '#ffd98a', brightBlue: '#a8c4ff', brightMagenta: '#f0a0ff', brightCyan: '#a5fff8', brightWhite: '#ffffff',
-  },
-  phosphor: {
-    background: '#07110b', foreground: '#cfe9cf', cursor: '#8ff0a8', cursorAccent: '#07110b',
-    selectionBackground: '#8ff0a840',
-    black: '#0f1f15', red: '#ff6b5e', green: '#8ff0a8', yellow: '#ffbf5a', blue: '#7fc8b0', magenta: '#d2a8d8', cyan: '#9fe6d6', white: '#d6e8d0',
-    brightBlack: '#4b6a55', brightRed: '#ff978c', brightGreen: '#b9ffcb', brightYellow: '#ffd690', brightBlue: '#a9e2cf', brightMagenta: '#e8c6ec', brightCyan: '#c4fff1', brightWhite: '#f4fff0',
-  },
-};
+export const xtermTheme = (id: Theme) => themeById(id).term;
 
 export interface MonitorEntry {
   t: number;
@@ -141,7 +129,7 @@ export function ensureTerminal(s: Session) {
     cursorBlink: true,
     cursorStyle: 'block',
     scrollback: 10000,
-    theme: xtermThemes[getState().theme],
+    theme: xtermTheme(getState().theme),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -169,6 +157,12 @@ export function ensureTerminal(s: Session) {
     term.write(`\r\n\x1b[2m[session ended${code >= 0 ? ` · exit ${code}` : ''}]\x1b[0m\r\n`);
     updateSession(s.sid, { state: 'closed', xfer: null });
     monitorEvent(s.sid, 'Session closed');
+    if (s.open === 'setup') {
+      // An install or sign-in finished: refresh what the assistant can use.
+      backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
+      window.dispatchEvent(new Event('ct-ai-accounts-changed'));
+      if (code === 0) notify(`${s.label}: done`, 'info');
+    }
   });
   const offXfer = backend.onXfer(s.sid, (e) => {
     updateSession(s.sid, { xfer: e });
@@ -232,7 +226,7 @@ export function focusTerminal(sid: string) {
 }
 
 export function setTerminalTheme(theme: Theme) {
-  for (const l of live.values()) l.term.options.theme = xtermThemes[theme];
+  for (const l of live.values()) l.term.options.theme = xtermTheme(theme);
 }
 
 export function closeSession(sid: string) {
@@ -262,5 +256,6 @@ export function reconnect(sid: string) {
 export function tabTitle(s: Session) {
   if (s.kind === 'ssh') return `SSH: ${s.label}`;
   if (s.kind === 'serial') return `Serial: ${s.label}`;
+  if (s.open === 'setup') return s.label;
   return s.label === 'Local' ? 'Local: workstation' : `Local: ${s.label}`;
 }

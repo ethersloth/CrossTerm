@@ -50,6 +50,15 @@ network request and child process lives in `src-tauri/src/`:
   files on the active SSH session with the same changed-on-device check.
 - **Device metrics** follow the active SSH session (one `ssh` command per poll)
   or show the workstation; every reading is labelled with its source.
+- **AI accounts** (Settings → AI accounts…, or click a provider in the
+  assistant): ChatGPT Codex, Claude Code and GitHub Copilot show Not installed /
+  Not signed in / Ready, with one button that runs the official install
+  (`npm install -g …`) or sign-in in a visible terminal tab. Pay-per-use: pick
+  OpenAI, OpenRouter, local Ollama or another OpenAI-compatible service, paste
+  the key, choose models from the service's own list, then Save & test.
+- **Themes**: Vaporwave, Phosphor, Amber CRT, Midnight, Ember, Slate (low glow)
+  and Daylight (light). The palette button cycles them; Settings lists all.
+  Each theme in `src/theme/themes.ts` sets the UI, terminal and editor colours.
 - **AI assistant**: Codex (`exec --sandbox read-only`), Claude Code (Read/Grep/Glob
   tools only), Copilot CLI (shell and write tools denied), or an
   OpenAI-compatible endpoint (http only for local/private hosts). The context box

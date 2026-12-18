@@ -6,6 +6,8 @@ import '@fontsource/ibm-plex-mono/700.css';
 import '@fontsource/ibm-plex-mono/700-italic.css';
 import '@fontsource/vt323/400.css';
 import './theme/theme.css';
+import { installThemeCss } from './theme/themes';
+installThemeCss();
 import { App } from './App';
 import { notify } from './store';
 

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { backend, type ImportReport, type Profile, type Settings } from './backend';
+import { backend, type AiAccount, type AiAccounts, type ImportReport, type Profile, type Settings } from './backend';
 import { errText, getState, notify, openSession, setState, useStore, type Theme } from './store';
 import { chooseProjectFolder, reloadProfiles } from './panels/Sidebar';
+import { THEMES } from './theme/themes';
 
 const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
@@ -250,8 +251,7 @@ function SettingsDialog() {
       <div className="form-grid">
         <Field label="Theme">
           <select value={theme} onChange={(e) => setState({ theme: e.target.value as Theme })}>
-            <option value="vapor">Vaporwave</option>
-            <option value="phosphor">Phosphor</option>
+            {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </Field>
         <Field label="CRT scanlines"><input type="checkbox" checked={crt} onChange={(e) => setState({ crt: e.target.checked })} /></Field>
@@ -268,6 +268,10 @@ function SettingsDialog() {
       </div>
 
       <div className="subhead">AI</div>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <button className="btn primary" onClick={() => setState({ dialog: { kind: 'ai' } })}>AI accounts…</button>
+        <span className="field-note">Sign in to ChatGPT, Claude or Copilot, or connect an API key, in a few clicks.</span>
+      </div>
       <div className="form-grid">
         <Field label="Inline completion">
           <select value={st.completion.provider} onChange={(e) => comp({ provider: e.target.value as Settings['completion']['provider'] })}>
@@ -277,6 +281,10 @@ function SettingsDialog() {
             <option value="codex">Codex CLI (on request, Alt+\)</option>
           </select>
         </Field>
+      </div>
+      <details className="advanced">
+        <summary>Advanced endpoint settings</summary>
+      <div className="form-grid">
         <Field label="Endpoint" hint="OpenAI, or a local Ollama / LM Studio (http only for local addresses).">
           <input value={st.completion.baseUrl} onChange={(e) => comp({ baseUrl: e.target.value.trim() })} placeholder="https://api.openai.com/v1" spellCheck={false} />
         </Field>
@@ -290,12 +298,202 @@ function SettingsDialog() {
           </span>
         </Field>
       </div>
+      </details>
       <div className="field-note">
         Completion sends the code around your cursor (and the file path) to the chosen provider. Files that look like secrets (.env, keys, certificates) are never sent.
       </div>
 
       <div className="subhead">Profiles</div>
       <button className="btn" onClick={() => setState({ dialog: { kind: 'import' } })}>Import from CrossTerm 0.x…</button>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// AI accounts: subscriptions (CLI install + sign-in) and pay-per-use API keys.
+
+const PRESETS = [
+  { id: 'openai', name: 'OpenAI', url: 'https://api.openai.com/v1', key: true, hint: 'Create a key at platform.openai.com → API keys.' },
+  { id: 'openrouter', name: 'OpenRouter (many models, one key)', url: 'https://openrouter.ai/api/v1', key: true, hint: 'Create a key at openrouter.ai → Keys.' },
+  { id: 'ollama', name: 'Ollama on this computer (free, local)', url: 'http://127.0.0.1:11434/v1', key: false, hint: 'Install Ollama and pull a model first, e.g. ollama pull qwen2.5-coder.' },
+  { id: 'custom', name: 'Other OpenAI-compatible service', url: '', key: true, hint: 'LM Studio, vLLM, a company gateway… http only for local addresses.' },
+] as const;
+
+function presetFor(url: string) {
+  return PRESETS.find((p) => p.url && p.url === url)?.id ?? (url ? 'custom' : 'openai');
+}
+
+function pickModel(models: string[], current: string, prefer: RegExp) {
+  if (current && models.includes(current)) return current;
+  return models.find((m) => prefer.test(m)) ?? models[0] ?? '';
+}
+
+function AccountCard({ a, npm }: { a: AiAccount; npm: string | null }) {
+  const run = (verb: 'install' | 'login') => {
+    setState({ dialog: null, workspace: 'developer' });
+    openSession('setup', `${a.id}-${verb}`);
+  };
+  const state = !a.version ? 'missing' : a.signedIn === false ? 'signin' : a.signedIn ? 'ready' : 'unknown';
+  return (
+    <div className={`acct ${state}`}>
+      <div className="acct-head">
+        <span className={`dot ${state === 'ready' ? '' : state === 'unknown' ? 'warn' : 'off'}`} />
+        <span className="acct-name">{a.name}</span>
+        <span className="spacer" />
+        <span className="chip">{{ missing: 'Not installed', signin: 'Not signed in', ready: 'Ready', unknown: 'Installed' }[state]}</span>
+      </div>
+      <div className="acct-plan">{a.plan}</div>
+      <div className="acct-actions">
+        {state === 'missing' && (
+          <button className="btn primary" disabled={!npm} title={npm ? `npm install -g ${a.package}` : 'Needs Node.js (npm)'} onClick={() => run('install')}>Install</button>
+        )}
+        {state === 'signin' && <button className="btn primary" onClick={() => run('login')}>Sign in</button>}
+        {state === 'unknown' && <button className="btn" onClick={() => run('login')}>Sign in</button>}
+        {state === 'ready' && <button className="btn tiny" onClick={() => run('login')}>Sign in again</button>}
+        <span className="acct-note">
+          {state === 'missing' && (npm ? 'Installs with npm in a terminal tab.' : 'Install Node.js first (it provides npm).')}
+          {state === 'signin' && 'Opens the sign-in in a terminal tab; your browser does the rest.'}
+          {state === 'unknown' && 'Ready if you have signed in before.'}
+          {state === 'ready' && a.version}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function AiDialog() {
+  const current = useStore((s) => s.settings);
+  const [acc, setAcc] = useState<AiAccounts | null>(null);
+  const [preset, setPreset] = useState<string>(presetFor(current?.completion.baseUrl ?? ''));
+  const [url, setUrl] = useState(current?.completion.baseUrl || PRESETS[0].url);
+  const [key, setKey] = useState('');
+  const [models, setModels] = useState<string[] | null>(null);
+  const [chat, setChat] = useState(current?.chatModel ?? '');
+  const [code, setCode] = useState(current?.completion.model ?? '');
+  const [auto, setAuto] = useState(current?.completion.auto ?? true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[3];
+
+  const refresh = () => backend.aiAccounts().then(setAcc).catch(() => {});
+  useEffect(() => {
+    refresh();
+    window.addEventListener('ct-ai-accounts-changed', refresh);
+    return () => window.removeEventListener('ct-ai-accounts-changed', refresh);
+  }, []);
+
+  const saveEndpoint = async (patch: Omit<Partial<Settings>, 'completion'> & { completion?: Partial<Settings['completion']> }) => {
+    const st = getState().settings!;
+    const next: Settings = { ...st, ...patch, completion: { ...st.completion, ...(patch.completion ?? {}) } };
+    const saved = await backend.saveSettings(next);
+    setState({ settings: saved });
+    return saved;
+  };
+
+  const connect = async () => {
+    setBusy('connect');
+    setMsg(null);
+    try {
+      if (p.key && key.trim()) await backend.aiSetKey(key.trim());
+      // Hosted services need a key; local/custom endpoints often do not.
+      if ((preset === 'openai' || preset === 'openrouter') && !key.trim() && !acc?.hasKey) throw new Error('Paste your API key first.');
+      await saveEndpoint({ completion: { baseUrl: url.trim() } });
+      const list = await backend.aiModels();
+      if (!list.length) throw new Error('Connected, but the service lists no models.');
+      setModels(list);
+      setChat(pickModel(list, chat, /gpt-5|gpt-4|claude|sonnet|llama|qwen/i));
+      setCode(pickModel(list, code, /mini|coder|flash|haiku|small/i));
+      setKey('');
+      setMsg({ ok: true, text: `Connected: ${list.length} models available. Pick models below, then Save & test.` });
+      refresh();
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveAndTest = async () => {
+    setBusy('test');
+    setMsg(null);
+    try {
+      const st = getState().settings!;
+      await saveEndpoint({
+        chatModel: chat,
+        completion: { baseUrl: url.trim(), model: code, auto, provider: auto ? 'openai' : st.completion.provider === 'off' ? 'openai' : st.completion.provider },
+      });
+      const reply = await backend.aiTest();
+      setMsg({ ok: true, text: `Working: ${chat} replied “${reply}”. The OpenAI API card is ready in the assistant.` });
+      backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal
+      title="AI accounts"
+      wide
+      footer={
+        <>
+          <button className="btn tiny" onClick={refresh}>Check again</button>
+          <span className="spacer" />
+          <button className="btn primary" onClick={() => setState({ dialog: null })}>Done</button>
+        </>
+      }
+    >
+      <div className="subhead">Use a subscription you already pay for</div>
+      <div className="field-note">No API key needed: CrossTerm runs the provider's own app, signed in to your account, in read-only mode.</div>
+      <div className="acct-grid">
+        {!acc && <div className="note">Checking what is installed…</div>}
+        {acc?.clis.map((a) => <AccountCard key={a.id} a={a} npm={acc.npm} />)}
+      </div>
+
+      <div className="subhead">Or pay per use with an API key</div>
+      <div className="form-grid">
+        <Field label="Service" hint={p.hint}>
+          <select
+            value={preset}
+            onChange={(e) => {
+              const np = PRESETS.find((x) => x.id === e.target.value)!;
+              setPreset(np.id);
+              if (np.url) setUrl(np.url);
+              setModels(null);
+              setMsg(null);
+            }}
+          >
+            {PRESETS.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        </Field>
+        {preset === 'custom' && (
+          <Field label="Endpoint URL"><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/v1" spellCheck={false} /></Field>
+        )}
+        {p.key && (
+          <Field label="API key" hint={acc?.hasKey ? 'A key is saved in the OS keyring; paste a new one to replace it.' : 'Kept in the OS keyring, never in settings files.'}>
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={acc?.hasKey ? '•••••• saved' : preset === 'custom' ? 'optional for local services' : 'paste your key'} autoComplete="off" />
+          </Field>
+        )}
+      </div>
+      <div className="row" style={{ margin: '8px 0' }}>
+        <button className="btn primary" disabled={busy !== null || !url.trim()} onClick={connect}>{busy === 'connect' ? 'Connecting…' : 'Connect'}</button>
+      </div>
+      {models && (
+        <div className="form-grid">
+          <Field label="Chat model">
+            <select value={chat} onChange={(e) => setChat(e.target.value)}>{models.map((m) => <option key={m}>{m}</option>)}</select>
+          </Field>
+          <Field label="Code completion model" hint="A small, fast model works best.">
+            <select value={code} onChange={(e) => setCode(e.target.value)}>{models.map((m) => <option key={m}>{m}</option>)}</select>
+          </Field>
+          <Field label="Suggest code as you type"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /></Field>
+          <Field label="">
+            <button className="btn primary" disabled={busy !== null || !chat} onClick={saveAndTest}>{busy === 'test' ? 'Testing…' : 'Save & test'}</button>
+          </Field>
+        </div>
+      )}
+      {msg && <div className={`note ${msg.ok ? 'ok' : 'bad'}`}>{msg.text}</div>}
     </Modal>
   );
 }
@@ -363,5 +561,6 @@ export function Dialogs() {
   if (!d) return null;
   if (d.kind === 'profile') return <ProfileDialog key={d.profile.id || 'new'} initial={d.profile} />;
   if (d.kind === 'settings') return <SettingsDialog />;
+  if (d.kind === 'ai') return <AiDialog />;
   return <ImportDialog />;
 }

@@ -78,13 +78,15 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<AppState>();
         let s = st.settings.lock().unwrap().clone();
-        let (codex, claude, copilot) = (version_of("codex"), version_of("claude"), version_of("copilot"));
+        let acc = accounts();
+        let ready = |id: &str| acc.iter().find(|a| a.id == id).map(|a| (a.ready(), a.status_text())).unwrap_or((false, String::new()));
+        let (codex, claude, copilot) = (ready("codex"), ready("claude"), ready("copilot"));
         let key = api_key().is_some();
         let endpoint_ready = !s.completion.base_url.is_empty() && (key || !s.completion.base_url.starts_with("https://api.openai.com"));
         vec![
-            Provider { id: "codex", name: "ChatGPT Codex", available: codex.is_some(), detail: codex, chat: true, completion: true },
-            Provider { id: "claude", name: "Claude Code", available: claude.is_some(), detail: claude, chat: true, completion: true },
-            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.is_some(), detail: copilot, chat: true, completion: false },
+            Provider { id: "codex", name: "ChatGPT Codex", available: codex.0, detail: Some(codex.1), chat: true, completion: true },
+            Provider { id: "claude", name: "Claude Code", available: claude.0, detail: Some(claude.1), chat: true, completion: true },
+            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: false },
             Provider {
                 id: "openai",
                 name: "OpenAI API",
@@ -92,7 +94,7 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
                 detail: Some(if endpoint_ready {
                     format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
                 } else {
-                    "add an API key in Settings".into()
+                    "set up in AI accounts".into()
                 }),
                 chat: true,
                 completion: true,
@@ -304,6 +306,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn setup_actions_are_a_fixed_list() {
+        let (p, a, _) = setup_command("codex-install").unwrap();
+        assert_eq!((p.as_str(), a.join(" ").as_str()), ("npm", "install -g @openai/codex"));
+        assert_eq!(setup_command("claude-login").unwrap().1, vec!["auth", "login"]);
+        assert_eq!(setup_command("copilot-login").unwrap().0, "copilot");
+        for bad in ["rm-install", "codex-exec", "codex", "", "codex-install;id", "../codex-login"] {
+            assert!(setup_command(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn endpoint_policy() {
         assert!(check_endpoint("https://api.openai.com/v1").is_ok());
         assert!(check_endpoint("http://localhost:11434/v1").is_ok());
@@ -318,4 +331,154 @@ mod tests {
         assert_eq!(strip_fences("```go\nreturn nil\n```"), "return nil");
         assert_eq!(strip_fences("x := 1"), "x := 1");
     }
+}
+
+// ---------------------------------------------------------------------------
+// AI accounts: subscription CLIs (install + sign-in status) and API endpoints.
+
+/// The subscription CLIs CrossTerm can drive. `npm` is the npm package used by
+/// the Install action; sign-in runs the CLI's own login flow in a terminal.
+pub const CLIS: &[(&str, &str, &str, &str)] = &[
+    // (id, name, plan, npm package)
+    ("codex", "ChatGPT Codex", "ChatGPT Plus, Pro, Business or Enterprise", "@openai/codex"),
+    ("claude", "Claude Code", "Claude Pro or Max, or a Claude Console account", "@anthropic-ai/claude-code"),
+    ("copilot", "GitHub Copilot", "Any GitHub Copilot plan, including Free", "@github/copilot"),
+];
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    id: &'static str,
+    name: &'static str,
+    plan: &'static str,
+    package: &'static str,
+    /// CLI version when installed.
+    version: Option<String>,
+    /// Some(true/false) when the CLI can report it; None when it cannot.
+    signed_in: Option<bool>,
+}
+
+impl Account {
+    fn ready(&self) -> bool {
+        self.version.is_some() && self.signed_in != Some(false)
+    }
+    fn status_text(&self) -> String {
+        match (&self.version, self.signed_in) {
+            (None, _) => "not installed".into(),
+            (Some(_), Some(false)) => "not signed in".into(),
+            (Some(v), _) => v.clone(),
+        }
+    }
+}
+
+fn signed_in(id: &str) -> Option<bool> {
+    match id {
+        "codex" => {
+            let mut c = Command::new("codex");
+            c.args(["login", "status"]);
+            crate::run_with_timeout(c, None, 8).ok().map(|(code, _, _)| code == 0)
+        }
+        "claude" => {
+            let mut c = Command::new("claude");
+            c.args(["auth", "status", "--json"]);
+            let (_, out, _) = crate::run_with_timeout(c, None, 8).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&out).ok()?;
+            v.get("loggedIn").and_then(|b| b.as_bool())
+        }
+        // Copilot has no status command; its token sits in the OS credential
+        // store. A token in the environment counts as signed in.
+        "copilot" => ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
+            .iter()
+            .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()))
+            .then_some(true),
+        _ => None,
+    }
+}
+
+fn accounts() -> Vec<Account> {
+    let handles: Vec<_> = CLIS
+        .iter()
+        .map(|&(id, name, plan, package)| {
+            std::thread::spawn(move || {
+                let version = version_of(id);
+                let signed_in = version.as_ref().and_then(|_| signed_in(id));
+                Account { id, name, plan, package, version, signed_in }
+            })
+        })
+        .collect();
+    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accounts {
+    clis: Vec<Account>,
+    /// npm is needed for the Install buttons.
+    npm: Option<String>,
+    has_key: bool,
+}
+
+#[tauri::command]
+pub async fn ct_ai_accounts() -> Accounts {
+    tauri::async_runtime::spawn_blocking(|| Accounts { clis: accounts(), npm: version_of("npm"), has_key: api_key().is_some() })
+        .await
+        .unwrap_or(Accounts { clis: vec![], npm: None, has_key: false })
+}
+
+/// The command a setup action runs in a terminal tab. Only these fixed actions
+/// exist; the webview names one, it never sends a command line.
+pub fn setup_command(action: &str) -> Res<(String, Vec<String>, String)> {
+    let (id, verb) = action.split_once('-').ok_or("unknown setup action")?;
+    let &(_, name, _, package) = CLIS.iter().find(|c| c.0 == id).ok_or("unknown setup action")?;
+    match verb {
+        "install" => Ok(("npm".into(), vec!["install".into(), "-g".into(), package.into()], format!("Install {name}"))),
+        "login" => {
+            let args: Vec<String> = match id {
+                "claude" => vec!["auth".into(), "login".into()],
+                _ => vec!["login".into()],
+            };
+            Ok((id.into(), args, format!("Sign in: {name}")))
+        }
+        _ => Err("unknown setup action".into()),
+    }
+}
+
+async fn get_json(url: String, key: Option<String>) -> Res<serde_json::Value> {
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(err)?;
+    let mut req = client.get(url);
+    if let Some(k) = key {
+        req = req.bearer_auth(k);
+    }
+    let resp = req.send().await.map_err(|e| format!("endpoint unreachable: {e}"))?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("bad response: {e}"))?;
+    if !status.is_success() {
+        let msg = body.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("request failed");
+        return Err(format!("{status}: {msg}"));
+    }
+    Ok(body)
+}
+
+/// Model ids the configured endpoint offers (GET /models).
+#[tauri::command]
+pub async fn ct_ai_models(st: State<'_, AppState>) -> Res<Vec<String>> {
+    let base = st.settings.lock().unwrap().completion.base_url.clone();
+    check_endpoint(&base)?;
+    let body = get_json(format!("{}/models", base.trim_end_matches('/')), api_key()).await?;
+    let mut ids: Vec<String> = body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|a| a.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(String::from)).collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// One tiny chat request with the saved settings, to prove the setup works.
+#[tauri::command]
+pub async fn ct_ai_test(st: State<'_, AppState>) -> Res<String> {
+    let s = st.settings.lock().unwrap().clone();
+    let reply = chat_http(&s.completion.base_url, &s.chat_model, "You are a connection test.", "Reply with the single word OK.", 16).await?;
+    Ok(reply.trim().chars().take(80).collect())
 }
