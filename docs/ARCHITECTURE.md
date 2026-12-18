@@ -25,7 +25,7 @@ The HTTP request and SSE lifecycle follow the [OpenAI Responses API](https://dev
 
 ## Open risks
 
-- Linux build, GUI launch, local shell and controlled localhost SSH server have been tested. Windows compilation/package and serial behavior require separate verification.
+- Linux build, GUI launch, local shell and controlled localhost SSH server have been tested. Windows CI compilation, tests, GUI smoke launch and preview ZIP packaging passed. Hands-on Windows use and serial hardware behavior require separate verification.
 - The custom terminal parser needs broader compatibility testing. A renderer switch remains a measured decision.
 - Current profile import and backup paths do not meet the handoff's dry-run/compatibility criteria.
 - AI, remote editing, telemetry and agent approval boundaries are not implemented yet.
