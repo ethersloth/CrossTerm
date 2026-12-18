@@ -474,3 +474,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .splash-skip { position: absolute; right: 2%; top: 2%; font: 1.8vmin var(--pixel); color: #b9a6ff; background: transparent; border: 1px solid #6a5bb5; padding: .3vmin 1vmin; cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) { .splash { transition: none; } }
+
+/* ---------- notices ---------- */
+.notice {
+  position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%);
+  max-width: min(760px, 90vw);
+  padding: 9px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: 0 0 16px var(--frame-glow);
+  font-size: 13px;
+  z-index: 40;
+  cursor: pointer;
+}
+.notice.error { border-color: var(--bad); color: #ffd6dd; }
+.workspace-name { appearance: none; -webkit-appearance: none; padding-right: 4px; }

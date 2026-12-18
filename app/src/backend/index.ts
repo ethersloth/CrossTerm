@@ -191,7 +191,10 @@ class TauriBackend implements Backend {
     };
   }
 
-  init = () => this.call<InitInfo>('ct_init');
+  init = async () => {
+    await this.call<void>('ct_reset');
+    return this.call<InitInfo>('ct_init');
+  };
   connections = () => this.call<ConnectionInventory>('ct_connections');
   readDir = (dir: string) => this.call<FsEntry[]>('ct_read_dir', { dir });
   readFile = (file: string) => this.call<{ content: string; mtimeMs: number }>('ct_read_file', { file });

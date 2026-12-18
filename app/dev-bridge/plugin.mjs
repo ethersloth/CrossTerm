@@ -137,12 +137,13 @@ function netInfo() {
 
 function temperature() {
   try {
-    for (const z of fs.readdirSync('/sys/class/thermal')) {
-      if (!z.startsWith('thermal_zone')) continue;
-      const type = fs.readFileSync(`/sys/class/thermal/${z}/type`, 'utf8').trim();
-      if (/x86_pkg_temp|cpu|soc/i.test(type)) {
-        return Number(fs.readFileSync(`/sys/class/thermal/${z}/temp`, 'utf8')) / 1000;
-      }
+    const zones = fs
+      .readdirSync('/sys/class/thermal')
+      .filter((z) => z.startsWith('thermal_zone'))
+      .map((z) => ({ z, type: fs.readFileSync(`/sys/class/thermal/${z}/type`, 'utf8').trim().toLowerCase() }));
+    for (const want of ['x86_pkg_temp', 'cpu', 'soc']) {
+      const hit = zones.find((x) => x.type.includes(want));
+      if (hit) return Number(fs.readFileSync(`/sys/class/thermal/${hit.z}/temp`, 'utf8')) / 1000;
     }
   } catch {}
   return null;

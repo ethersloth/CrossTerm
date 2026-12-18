@@ -3,6 +3,20 @@
 Visual and architectural spike for CrossTerm 2.0 on Tauri 2 + React/TypeScript,
 xterm.js and Monaco. The legacy Qt app in the repository root is untouched.
 
+## Run the native app (Linux)
+
+Needs Rust (rustup) and `webkit2gtk4.1-devel libsoup3-devel librsvg2-devel`.
+
+```sh
+cd app
+npm install
+npm run tauri dev  # starts Vite and the native window; Rust backend in src-tauri/
+```
+
+`src-tauri/src/lib.rs` owns every PTY, file access and child process; the
+webview only calls typed `ct_*` commands. Status bar shows `native` or
+`preview bridge` so it is always clear which backend is answering.
+
 ## Run the browser preview
 
 ```sh
@@ -33,9 +47,10 @@ token, and binds to 127.0.0.1.
 
 ## Not yet
 
-- Native Tauri shell (`src-tauri`): needs `webkit2gtk4.1-devel` and friends.
+- Windows build: telemetry readers are Linux-only (/proc); PTY/editor are portable.
 - Serial sessions, saved profiles/legacy import, SFTP and remote editing.
 - Inline ghost-text completion (Copilot language server / OpenAI / local model).
 - Drag-and-drop docking and the 2×2 Command Center split.
 
-Screenshots: `../docs/screenshots/tauri-spike/`.
+Screenshots: `../docs/screenshots/tauri-spike/` (browser preview) and
+`../docs/screenshots/tauri-native/` (native window).

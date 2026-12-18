@@ -36,6 +36,7 @@ export interface State {
   language: string | null;
   providers: AiProvider[];
   provider: string | null;
+  notice: { kind: 'error' | 'info'; text: string } | null;
 }
 
 const saved = (() => {
@@ -61,6 +62,7 @@ let state: State = {
   language: null,
   providers: [],
   provider: saved.provider ?? null,
+  notice: null,
 };
 
 const subs = new Set<() => void>();
@@ -112,4 +114,12 @@ export function openSession(kind: SessionKind, target: string, label: string) {
 
 export function activeSession(s: State = state) {
   return s.sessions.find((x) => x.sid === s.activeSid) ?? null;
+}
+
+let noticeTimer: number | undefined;
+export function notify(text: string, kind: 'error' | 'info' = 'error') {
+  setState({ notice: { kind, text } });
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => setState({ notice: null }), 8000);
+  if (kind === 'error') console.error('[crossterm]', text);
 }

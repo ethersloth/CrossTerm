@@ -3,7 +3,7 @@ import * as monaco from 'monaco-editor/editor/editor.api';
 import 'monaco-editor/basic-languages/monaco.contribution';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { backend } from '../backend';
-import { getState, openSession, setState, useStore, type Theme } from '../store';
+import { getState, notify, openSession, setState, useStore, type Theme } from '../store';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -64,6 +64,13 @@ export function getEditorSelection(): { path: string; text: string } | null {
   return { path: s.activeFile, text: model.getValueInRange(sel) };
 }
 
+export function getActiveFileText(): { path: string; text: string; dirty: boolean } | null {
+  const s = getState();
+  const f = s.files.find((x) => x.path === s.activeFile);
+  const model = f && models.get(f.path);
+  return f && model ? { path: f.path, text: model.getValue(), dirty: f.dirty } : null;
+}
+
 function languageFor(path: string) {
   const ext = '.' + path.split('.').pop()!.toLowerCase();
   const base = path.split('/').pop()!;
@@ -87,9 +94,15 @@ export async function openFile(path: string) {
   setState((st) => ({ files: [...st.files, { path, mtimeMs, dirty: false }], activeFile: path }));
 }
 
+let pendingClose: string | null = null;
 export function closeFile(path: string) {
   const f = getState().files.find((x) => x.path === path);
-  if (f?.dirty && !confirm(`${path} has unsaved changes. Close without saving?`)) return;
+  if (f?.dirty && pendingClose !== path) {
+    pendingClose = path;
+    notify(`${path} has unsaved changes. Save with Ctrl+S, or close the tab again to discard them.`, 'info');
+    return;
+  }
+  pendingClose = null;
   models.get(path)?.dispose();
   models.delete(path);
   setState((st) => {
@@ -106,8 +119,9 @@ async function saveActive() {
   try {
     const { mtimeMs } = await backend.writeFile(f.path, model.getValue(), f.mtimeMs);
     setState((st) => ({ files: st.files.map((x) => (x.path === f.path ? { ...x, mtimeMs, dirty: false } : x)) }));
+    notify(`Saved ${f.path}`, 'info');
   } catch (e: any) {
-    alert(`Not saved: ${e.message ?? e}`);
+    notify(`Not saved: ${e?.message ?? e}`);
   }
 }
 
@@ -133,9 +147,9 @@ function Launcher() {
             <IconFolder />
             <div><strong>Project files</strong><span>Browse and edit {info?.projectName ?? 'the project'}</span></div>
           </button>
-          <button disabled title="Serial sessions arrive with the Tauri backend">
+          <button disabled title="Serial sessions are the next milestone">
             <IconSerial />
-            <div><strong>Serial console</strong><span>USB / RS-232 adapters (Tauri build)</span></div>
+            <div><strong>Serial console</strong><span>USB / RS-232 adapters (next milestone)</span></div>
           </button>
         </div>
       </div>

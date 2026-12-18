@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { backend, type ConnectionInventory, type FsEntry } from '../backend';
-import { getState, openSession, setState, useStore } from '../store';
+import { getState, notify, openSession, setState, useStore } from '../store';
 import { openFile } from './EditorPanel';
 import { IconFile, IconFolder, IconMonitor, IconPlus, IconSearch, IconSerial, IconTerminal } from '../ui/icons';
 
@@ -86,7 +86,7 @@ function TreeNode({ entry, depth }: { entry: FsEntry; depth: number }) {
 
   const toggle = async () => {
     if (!entry.dir) {
-      openFile(entry.path).catch((e) => alert(e.message ?? e));
+      openFile(entry.path).catch((e) => notify(`Could not open ${entry.path}: ${e?.message ?? e}`));
       return;
     }
     if (!kids) setKids(await backend.readDir(entry.path));

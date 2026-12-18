@@ -102,6 +102,16 @@ function StatusBar() {
   );
 }
 
+function Notice() {
+  const notice = useStore((s) => s.notice);
+  if (!notice) return null;
+  return (
+    <div className={`notice ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'} onClick={() => setState({ notice: null })}>
+      {notice.text}
+    </div>
+  );
+}
+
 export function App() {
   const theme = useStore((s) => s.theme);
   const crt = useStore((s) => s.crt);
@@ -154,6 +164,7 @@ export function App() {
             <AssistantPanel />
           </div>
         </div>
+        <Notice />
         <StatusBar />
       </div>
       <Splash />
