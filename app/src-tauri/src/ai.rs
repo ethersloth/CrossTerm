@@ -307,12 +307,30 @@ mod tests {
 
     #[test]
     fn setup_actions_are_a_fixed_list() {
-        let (p, a, _) = setup_command("codex-install").unwrap();
-        assert_eq!((p.as_str(), a.join(" ").as_str()), ("npm", "install -g @openai/codex"));
-        assert_eq!(setup_command("claude-login").unwrap().1, vec!["auth", "login"]);
-        assert_eq!(setup_command("copilot-login").unwrap().0, "copilot");
+        let none = || None;
+        assert_eq!(setup_argv("codex-install", none).unwrap().0.join(" "), "npm install -g @openai/codex");
+        let user = || Some("/home/u/.local".to_string());
+        assert_eq!(setup_argv("codex-install", user).unwrap().0.join(" "), "npm install -g --prefix /home/u/.local @openai/codex");
+        assert_eq!(setup_argv("claude-login", none).unwrap().0.join(" "), "claude auth login");
+        assert_eq!(setup_argv("copilot-login", none).unwrap().0.join(" "), "copilot login");
         for bad in ["rm-install", "codex-exec", "codex", "", "codex-install;id", "../codex-login"] {
             assert!(setup_command(bad).is_err(), "{bad}");
+        }
+        // The wrapper only echoes and execs its fixed argv.
+        let (p, a, _) = setup_command("claude-login").unwrap();
+        assert_eq!(p, "sh");
+        assert_eq!(&a[3..], ["claude", "auth", "login"]);
+    }
+
+    #[test]
+    fn npm_prefix_writability() {
+        let d = std::env::temp_dir().join(format!("ct2-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // lib/node_modules does not exist yet: the prefix itself decides.
+        assert!(writable(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!writable(std::path::Path::new("/usr")));
         }
     }
 
@@ -426,21 +444,62 @@ pub async fn ct_ai_accounts() -> Accounts {
 }
 
 /// The command a setup action runs in a terminal tab. Only these fixed actions
-/// exist; the webview names one, it never sends a command line.
+/// exist; the webview names one, it never sends a command line. The command is
+/// echoed first so the tab shows exactly what runs.
 pub fn setup_command(action: &str) -> Res<(String, Vec<String>, String)> {
+    let (argv, label) = setup_argv(action, user_npm_prefix)?;
+    let mut args = vec!["-c".to_string(), "printf '$ %s\\n\\n' \"$*\"; exec \"$@\"".to_string(), "sh".to_string()];
+    args.extend(argv);
+    Ok(("sh".into(), args, label))
+}
+
+/// The argv for a setup action. `fallback_prefix` is asked for a user-owned
+/// npm prefix when the global one is not writable (system Node installs into
+/// /usr/local, which needs root).
+fn setup_argv(action: &str, fallback_prefix: impl Fn() -> Option<String>) -> Res<(Vec<String>, String)> {
     let (id, verb) = action.split_once('-').ok_or("unknown setup action")?;
     let &(_, name, _, package) = CLIS.iter().find(|c| c.0 == id).ok_or("unknown setup action")?;
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match verb {
-        "install" => Ok(("npm".into(), vec!["install".into(), "-g".into(), package.into()], format!("Install {name}"))),
-        "login" => {
-            let args: Vec<String> = match id {
-                "claude" => vec!["auth".into(), "login".into()],
-                _ => vec!["login".into()],
-            };
-            Ok((id.into(), args, format!("Sign in: {name}")))
+        "install" => {
+            let mut argv = v(&["npm", "install", "-g"]);
+            if let Some(prefix) = fallback_prefix() {
+                argv.extend(["--prefix".to_string(), prefix]);
+            }
+            argv.push(package.into());
+            Ok((argv, format!("Install {name}")))
         }
+        "login" => Ok((if id == "claude" { v(&["claude", "auth", "login"]) } else { v(&[id, "login"]) }, format!("Sign in: {name}"))),
         _ => Err("unknown setup action".into()),
     }
+}
+
+/// None when npm's global prefix is writable; otherwise ~/.local (its bin
+/// directory is on the usual user PATH).
+fn user_npm_prefix() -> Option<String> {
+    let mut c = Command::new("npm");
+    c.args(["config", "get", "prefix"]);
+    let (code, out, _) = crate::run_with_timeout(c, None, 10).ok()?;
+    let prefix = String::from_utf8_lossy(&out).trim().to_string();
+    if code == 0 && !prefix.is_empty() && writable(std::path::Path::new(&prefix)) {
+        return None;
+    }
+    crate::home_dir().map(|h| h.join(".local").display().to_string())
+}
+
+/// Whether npm could install into this prefix: the lib/node_modules folder,
+/// or the nearest existing parent it would be created in, must be writable.
+fn writable(prefix: &std::path::Path) -> bool {
+    let mut p = prefix.join("lib").join("node_modules");
+    while !p.exists() {
+        match p.parent() {
+            Some(parent) => p = parent.to_path_buf(),
+            None => return false,
+        }
+    }
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
+    // SAFETY: access() only reads the NUL-terminated path.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
 async fn get_json(url: String, key: Option<String>) -> Res<serde_json::Value> {

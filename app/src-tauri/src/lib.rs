@@ -112,6 +112,40 @@ pub fn child_env() -> (Vec<&'static str>, Vec<(&'static str, String)>) {
     (APPIMAGE_VARS.to_vec(), ["PATH", "XDG_DATA_DIRS"].into_iter().filter_map(strip).collect())
 }
 
+/// A desktop launcher does not give the app the PATH the user's shell has
+/// (~/.local/bin, a user-installed Node, …), so CLIs installed there are not
+/// found and a system npm is used instead. Ask the login shell for its PATH
+/// once at startup and put its entries first. Falls back to common user bin
+/// directories when the shell does not answer within a few seconds.
+#[cfg(unix)]
+fn adopt_login_path() {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) {
+        let mut c = Command::new(shell);
+        c.args(["-l", "-i", "-c", "printf '\\n__CT_PATH__%s__CT_END__\\n' \"$PATH\""]);
+        if let Ok((0, out, _)) = run_with_timeout(c, None, 5) {
+            let text = String::from_utf8_lossy(&out);
+            if let Some(p) = text.split("__CT_PATH__").nth(1).and_then(|r| r.split("__CT_END__").next()) {
+                dirs.extend(std::env::split_paths(p));
+            }
+        }
+    }
+    if let Some(h) = home_dir() {
+        for d in [".local/bin", ".npm-global/bin", ".cargo/bin"] {
+            dirs.push(h.join(d));
+        }
+    }
+    for d in std::env::split_paths(&current) {
+        dirs.push(d);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let merged: Vec<PathBuf> = dirs.into_iter().filter(|d| d.is_absolute() && d.is_dir() && seen.insert(d.clone())).collect();
+    if let Ok(joined) = std::env::join_paths(merged) {
+        std::env::set_var("PATH", joined);
+    }
+}
+
 pub fn clean_command(cmd: &mut Command) {
     let (remove, set) = child_env();
     for k in remove {
@@ -187,6 +221,9 @@ fn initial_root(saved: Option<PathBuf>) -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any other thread starts: set_var is not thread-safe.
+    #[cfg(unix)]
+    adopt_login_path();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

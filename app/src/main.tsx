@@ -12,6 +12,12 @@ import { App } from './App';
 import { notify } from './store';
 
 window.addEventListener('error', (e) => notify(`UI error: ${e.message}`));
-window.addEventListener('unhandledrejection', (e) => notify(`UI error: ${e.reason?.message ?? e.reason}`));
+// Monaco cancels superseded work (completions, hovers) by rejecting with a
+// "Canceled" error; that is routine, not a failure.
+const isCancel = (r: unknown) => (r as Error | undefined)?.name === 'Canceled' || (r as Error | undefined)?.message === 'Canceled';
+window.addEventListener('unhandledrejection', (e) => {
+  if (isCancel(e.reason)) return;
+  notify(`UI error: ${(e.reason as Error | undefined)?.message ?? e.reason}`);
+});
 
 document.fonts.ready.finally(() => createRoot(document.getElementById('root')!).render(<App />));
