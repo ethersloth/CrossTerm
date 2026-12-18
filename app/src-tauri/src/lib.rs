@@ -62,6 +62,43 @@ fn mtime_ms(p: &Path) -> Res<f64> {
     Ok(m.duration_since(UNIX_EPOCH).map_err(err)?.as_secs_f64() * 1000.0)
 }
 
+
+/// Variables the AppImage runtime injects for CrossTerm's own libraries. User
+/// shells and tools must not inherit them (they break git, python, etc.).
+const APPIMAGE_VARS: &[&str] = &[
+    "APPDIR", "APPIMAGE", "ARGV0", "OWD", "LD_LIBRARY_PATH", "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR",
+    "GIO_MODULE_DIR", "GIO_EXTRA_MODULES", "GSETTINGS_SCHEMA_DIR", "GTK_PATH", "GTK_EXE_PREFIX", "GTK_DATA_PREFIX",
+    "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "PYTHONHOME", "PYTHONPATH", "PERLLIB", "QT_PLUGIN_PATH",
+];
+
+/// Returns (vars to remove, vars to set) for child processes.
+fn child_env() -> (Vec<&'static str>, Vec<(&'static str, String)>) {
+    let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from) else { return (vec![], vec![]) };
+    let strip = |key: &'static str| {
+        std::env::var_os(key).map(|v| {
+            let kept: Vec<PathBuf> = std::env::split_paths(&v).filter(|p| !p.starts_with(&appdir)).collect();
+            (key, std::env::join_paths(kept).map(|j| j.to_string_lossy().into_owned()).unwrap_or_default())
+        })
+    };
+    (APPIMAGE_VARS.to_vec(), ["PATH", "XDG_DATA_DIRS"].into_iter().filter_map(strip).collect())
+}
+
+fn clean_command(cmd: &mut Command) {
+    let (remove, set) = child_env();
+    remove.iter().for_each(|k| {
+        cmd.env_remove(k);
+    });
+    set.into_iter().for_each(|(k, v)| {
+        cmd.env(k, v);
+    });
+}
+
+fn clean_pty_command(cmd: &mut CommandBuilder) {
+    let (remove, set) = child_env();
+    remove.iter().for_each(|k| cmd.env_remove(k));
+    set.into_iter().for_each(|(k, v)| cmd.env(k, v));
+}
+
 // ---------- init / inventory ----------
 
 #[derive(Serialize)]
@@ -472,8 +509,9 @@ struct GitInfo {
 #[tauri::command]
 fn ct_git(st: State<AppState>) -> Option<GitInfo> {
     let run = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
+        let mut c = Command::new("git");
+        clean_command(&mut c);
+        c.arg("-C")
             .arg(&st.root)
             .args(args)
             .stdin(Stdio::null())
@@ -490,7 +528,9 @@ fn ct_git(st: State<AppState>) -> Option<GitInfo> {
 // ---------- AI providers ----------
 
 fn version_of(cmd: &str) -> Option<String> {
-    let out = Command::new(cmd).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let mut c = Command::new(cmd);
+    clean_command(&mut c);
+    let out = c.arg("--version").stdin(Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -550,6 +590,7 @@ fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: String,
         }
         other => return Err(format!("{other} is not connected yet")),
     };
+    clean_command(&mut cmd);
     let mut child = cmd
         .current_dir(&st.root)
         .stdin(Stdio::piped())
@@ -658,6 +699,7 @@ fn ct_pty_spawn(
         "serial" => return Err("serial sessions arrive in the next milestone".into()),
         _ => return Err("unknown session kind".into()),
     };
+    clean_pty_command(&mut cmd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
 
@@ -744,6 +786,14 @@ fn project_root() -> PathBuf {
         .or_else(|| {
             // Development: the repository this app lives in.
             cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        })
+        // Release: the folder it was launched from. AppImages chdir into their
+        // mount point and record the original directory in $OWD.
+        .or_else(|| std::env::var_os("OWD").map(PathBuf::from))
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .filter(|d| d.parent().is_some() && std::env::var_os("APPDIR").is_none_or(|a| !d.starts_with(a)))
         })
         .or_else(home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
