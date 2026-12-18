@@ -31,6 +31,7 @@ public:
 
 signals:
     void tabCloseRequested(int index);
+    void currentChanged(int index);
 
 private:
     QTabBar *m_tabBar = nullptr;

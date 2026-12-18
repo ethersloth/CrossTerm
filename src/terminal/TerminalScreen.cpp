@@ -84,7 +84,8 @@ void TerminalScreen::clearLine()
     auto &buffer = m_altScreenEnabled ? m_altBuffer : m_buffer;
     if (m_cursor.row >= 0 && m_cursor.row < m_rows) {
         for (auto &cell : buffer[m_cursor.row]) {
-            cell.reset();
+            cell = m_defaultCell;
+            cell.character = ' ';
         }
     }
 }
@@ -94,7 +95,8 @@ void TerminalScreen::clearToEndOfLine()
     auto &buffer = m_altScreenEnabled ? m_altBuffer : m_buffer;
     if (m_cursor.row >= 0 && m_cursor.row < m_rows) {
         for (int col = m_cursor.column; col < m_columns; ++col) {
-            buffer[m_cursor.row][col].reset();
+            buffer[m_cursor.row][col] = m_defaultCell;
+            buffer[m_cursor.row][col].character = ' ';
         }
     }
 }
@@ -104,7 +106,8 @@ void TerminalScreen::clearFromStartOfLine()
     auto &buffer = m_altScreenEnabled ? m_altBuffer : m_buffer;
     if (m_cursor.row >= 0 && m_cursor.row < m_rows) {
         for (int col = 0; col <= m_cursor.column; ++col) {
-            buffer[m_cursor.row][col].reset();
+            buffer[m_cursor.row][col] = m_defaultCell;
+            buffer[m_cursor.row][col].character = ' ';
         }
     }
 }
@@ -116,7 +119,8 @@ void TerminalScreen::eraseCells(int row, int startCol, int endCol)
 
     auto &buffer = m_altScreenEnabled ? m_altBuffer : m_buffer;
     for (int col = startCol; col <= endCol && col < m_columns; ++col) {
-        buffer[row][col].reset();
+        buffer[row][col] = m_defaultCell;
+        buffer[row][col].character = ' ';
     }
 }
 

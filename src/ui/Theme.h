@@ -14,7 +14,7 @@ class Theme final : public QObject
 {
     Q_OBJECT
 public:
-    enum class Mode { Dark, Light };
+    enum class Mode { Dark, Light, Phosphor };
 
     enum class ColorRole {
         Window,

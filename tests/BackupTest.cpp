@@ -26,6 +26,24 @@ namespace {
 // Cheap parameters keep the tests fast; production uses the defaults.
 constexpr BackupCrypto::KdfParams kFastParams{64, 1, 1};
 
+class ArchiveTestStore final : public SecretStore
+{
+public:
+    QHash<QString, QString> entries;
+    bool isAvailable() override { return true; }
+    std::optional<QString> read(const QString &account) override
+    {
+        return entries.contains(account) ? std::optional<QString>(entries.value(account)) : std::nullopt;
+    }
+    bool write(const QString &account, const QString &secret) override
+    {
+        entries.insert(account, secret);
+        return true;
+    }
+    bool remove(const QString &account) override { entries.remove(account); return true; }
+    QString name() const override { return QStringLiteral("test store"); }
+};
+
 void writeFile(const QString &path, const QByteArray &data)
 {
     QFile file(path);
@@ -109,6 +127,8 @@ void testArchiveRoundTrip()
     writeFile(keyPath + QStringLiteral(".pub"), "ssh-ed25519 AAAA test");
 
     ProfileManager sourceProfiles;
+    ArchiveTestStore sourceStore;
+    sourceProfiles.setSecretStore(&sourceStore);
     sourceProfiles.setProfilesPath(source.filePath(QStringLiteral("profiles.json")));
     ConnectionProfile server(QStringLiteral("Server"), ConnectionProfile::ConnectionType::SSH);
     server.setSshHost(QStringLiteral("10.0.0.5"));
@@ -153,6 +173,8 @@ void testArchiveRoundTrip()
     CHECK(contents->keyFiles.size() == 1 && contents->keyFiles.first().publicData == "ssh-ed25519 AAAA test");
 
     ProfileManager targetProfiles;
+    ArchiveTestStore targetStore;
+    targetProfiles.setSecretStore(&targetStore);
     targetProfiles.setProfilesPath(target.filePath(QStringLiteral("profiles.json")));
     targetProfiles.addProfile(ConnectionProfile(QStringLiteral("LocalOnly")));
     CHECK(targetProfiles.saveProfiles());
@@ -315,12 +337,12 @@ void testSecretStore()
     CHECK(store.entries.isEmpty());
     CHECK(!readFile(path).contains("ssh_password_store"));
 
-    // Keychain refuses writes: password stays in the file, with a warning.
+    // Keychain refuses writes: saving fails without exposing the password.
     changed.setSshPassword(QStringLiteral("pw-3"));
     reloaded.updateProfile(changed);
     store.failWrites = true;
-    CHECK(reloaded.saveProfiles());
-    CHECK(readFile(path).contains("pw-3"));
+    CHECK(!reloaded.saveProfiles());
+    CHECK(!readFile(path).contains("pw-3"));
     CHECK(!reloaded.secretStorageWarning().isEmpty());
     store.failWrites = false;
     CHECK(reloaded.saveProfiles());
@@ -345,14 +367,14 @@ void testSecretStore()
     CHECK(backOnline.loadProfiles());
     CHECK(backOnline.profile(QStringLiteral("Nas2")).sshPassword() == QStringLiteral("pw-3"));
 
-    // No store at all (e.g. tests, unsupported platform): plain file as before.
+    // No store at all: saving a password cannot create a plain-text file.
     ProfileManager plain;
     plain.setProfilesPath(dir.filePath(QStringLiteral("plain.json")));
     ConnectionProfile p(QStringLiteral("P"), ConnectionProfile::ConnectionType::SSH);
     p.setSshPassword(QStringLiteral("pw-plain"));
     plain.addProfile(p);
-    CHECK(plain.saveProfiles());
-    CHECK(readFile(plain.profilesPath()).contains("pw-plain"));
+    CHECK(!plain.saveProfiles());
+    CHECK(!QFile::exists(plain.profilesPath()));
 }
 }
 

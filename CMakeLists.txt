@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CrossTerm VERSION 0.7.6 LANGUAGES CXX C)
+project(CrossTerm VERSION 2.0.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Network)
 if(UNIX AND NOT APPLE)
     # Secret Service (GNOME Keyring / KWallet) for saved SSH passwords.
     find_package(Qt6 6.4 REQUIRED COMPONENTS DBus)
@@ -107,6 +107,8 @@ qt_add_executable(CrossTerm
     src/connections/LocalShellConnection.cpp
     src/connections/SshConnection.h
     src/connections/SshConnection.cpp
+    src/connections/SerialConnection.h
+    src/connections/SerialConnection.cpp
     src/widgets/TerminalWidget.h
     src/widgets/TerminalWidget.cpp
     src/widgets/CommandBar.h
@@ -115,6 +117,12 @@ qt_add_executable(CrossTerm
     src/widgets/SessionTabWidget.cpp
     src/ui/Theme.h
     src/ui/Theme.cpp
+    src/ai/SseParser.h
+    src/ai/SseParser.cpp
+    src/ai/AiStreamClient.h
+    src/ai/AiStreamClient.cpp
+    src/ai/AiAssistantWidget.h
+    src/ai/AiAssistantWidget.cpp
     src/terminal/TerminalCell.h
     src/terminal/TerminalCell.cpp
     src/terminal/TerminalCursor.h
@@ -171,6 +179,26 @@ add_executable(KeyPermissionsTest
     src/profiles/ConnectionProfile.cpp
     src/profiles/ProfileManager.cpp
 )
+add_executable(SseParserTest tests/SseParserTest.cpp src/ai/SseParser.cpp)
+target_include_directories(SseParserTest PRIVATE src)
+target_link_libraries(SseParserTest PRIVATE Qt6::Core)
+if(UNIX AND NOT APPLE)
+    add_executable(SerialConnectionTest
+        tests/SerialConnectionTest.cpp
+        src/connections/IConnection.h
+        src/connections/SerialConnection.h
+        src/connections/SerialConnection.cpp
+    )
+    target_link_libraries(SerialConnectionTest PRIVATE Qt6::Core util)
+    add_executable(SshConnectionTest
+        tests/SshConnectionTest.cpp
+        src/connections/IConnection.h
+        src/connections/SshConnection.h
+        src/connections/SshConnection.cpp
+    )
+    target_include_directories(SshConnectionTest PRIVATE src)
+    target_link_libraries(SshConnectionTest PRIVATE Qt6::Core util)
+endif()
 target_link_libraries(KeyPermissionsTest PRIVATE Qt6::Core)
 if(WIN32)
     target_link_libraries(BackupTest PRIVATE advapi32)
@@ -180,6 +208,7 @@ target_link_libraries(CrossTerm PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     CrossTermMonocypher
 )
 if(WIN32)

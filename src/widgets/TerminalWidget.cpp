@@ -27,6 +27,27 @@
 #include <QTimer>
 #include <QWheelEvent>
 
+namespace {
+QColor ansiColor(uint8_t index)
+{
+    static const QColor base[] = {
+        QColor(0, 0, 0), QColor(170, 0, 0), QColor(0, 170, 0), QColor(170, 85, 0),
+        QColor(0, 0, 170), QColor(170, 0, 170), QColor(0, 170, 170), QColor(170, 170, 170),
+        QColor(85, 85, 85), QColor(255, 85, 85), QColor(85, 255, 85), QColor(255, 255, 85),
+        QColor(85, 85, 255), QColor(255, 85, 255), QColor(85, 255, 255), QColor(255, 255, 255),
+    };
+    if (index < 16)
+        return base[index];
+    if (index < 232) {
+        const int n = index - 16;
+        const auto level = [](int component) { return component == 0 ? 0 : 55 + component * 40; };
+        return QColor(level(n / 36), level((n / 6) % 6), level(n % 6));
+    }
+    const int gray = 8 + (index - 232) * 10;
+    return QColor(gray, gray, gray);
+}
+}
+
 TerminalWidget::TerminalWidget(QWidget *parent)
     : QWidget(parent)
 {
@@ -113,22 +134,12 @@ void TerminalWidget::paintEvent(QPaintEvent *event)
             QColor fgColor = Qt::white;
             QColor bgColor = Qt::black;
 
-            // Simple color mapping for now (0-7 standard ANSI colors)
-            static const QColor ansiColors[] = {
-                Qt::black,    // 0
-                Qt::darkRed,  // 1
-                Qt::darkGreen, // 2
-                Qt::yellow,   // 3 (dark yellow)
-                Qt::darkBlue, // 4
-                Qt::darkMagenta, // 5
-                Qt::darkCyan, // 6
-                Qt::white,    // 7
-            };
-
-            if (cell.foreground < 8)
-                fgColor = ansiColors[cell.foreground];
-            if (cell.background < 8)
-                bgColor = ansiColors[cell.background];
+            fgColor = ansiColor(cell.foreground);
+            bgColor = ansiColor(cell.background);
+            if (cell.isForegroundRgb)
+                fgColor = QColor::fromRgb(cell.foregroundRgb);
+            if (cell.isBackgroundRgb)
+                bgColor = QColor::fromRgb(cell.backgroundRgb);
 
             // Handle reverse video
             if (cell.hasAttribute(TerminalCell::Attribute::Reverse)) {

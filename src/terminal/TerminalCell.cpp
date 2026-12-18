@@ -13,4 +13,8 @@ void TerminalCell::reset()
     background = 0;
     isForegroundExtended = false;
     isBackgroundExtended = false;
+    isForegroundRgb = false;
+    isBackgroundRgb = false;
+    foregroundRgb = 0;
+    backgroundRgb = 0;
 }

@@ -15,7 +15,8 @@ public:
                            const QString &username,
                            const QString &privateKey,
                            const QString &password,
-                           QObject *parent = nullptr);
+                           QObject *parent = nullptr,
+                           const QString &configPath = {});
     ~SshConnection() override;
 
     QString displayName() const override;
@@ -42,6 +43,7 @@ private:
     QString m_username;
     QString m_privateKey;
     QString m_password;
+    QString m_configPath;
     QByteArray m_authPromptBuffer;
     bool m_passwordSent = false;
 

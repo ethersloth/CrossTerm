@@ -49,7 +49,7 @@ QString plural(int count, const QString &singular, const QString &pluralForm)
 
 QSettings appSettings()
 {
-    return QSettings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    return QSettings();
 }
 
 // Asks for a new backup password twice. Returns an empty string on cancel.

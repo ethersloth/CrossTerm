@@ -14,6 +14,7 @@ class QPushButton;
 class QStackedWidget;
 class QListWidget;
 class QFontComboBox;
+class QFormLayout;
 
 /**
  * Dialog for creating new sessions and managing connection profiles.
@@ -50,6 +51,9 @@ private:
     QComboBox *m_connectionTypeCombo = nullptr;
     QComboBox *m_profileCombo = nullptr;
     QStackedWidget *m_optionsStack = nullptr;
+    QFormLayout *m_connectionLayout = nullptr;
+    QWidget *m_serialSettingsWidget = nullptr;
+    QWidget *m_telnetSettingsWidget = nullptr;
     QListWidget *m_categoryList = nullptr;
     QLabel *m_sshAuthMethodLabel = nullptr;
     QComboBox *m_sshAuthMethod = nullptr;
@@ -74,7 +78,7 @@ private:
 
     // Serial widgets
     QLineEdit *m_serialPort = nullptr;
-    QSpinBox *m_serialBaud = nullptr;
+    QComboBox *m_serialBaud = nullptr;
     QSpinBox *m_serialDataBits = nullptr;
     QComboBox *m_serialParity = nullptr;
     QSpinBox *m_serialStopBits = nullptr;

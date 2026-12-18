@@ -44,12 +44,10 @@ public:
     QString profilesPath() const { return m_profilesPath; }
     void setProfilesPath(const QString &path) { m_profilesPath = path; }
 
-    // With a store set, SSH passwords are kept there instead of in the
-    // profiles file (existing plain-text ones are moved on load). Without
-    // one, or if the store fails, passwords stay in the file. Not owned.
+    // SSH passwords are saved only to the OS store. Saving fails if a profile
+    // has a password and the store is unavailable. Not owned.
     void setSecretStore(SecretStore *store) { m_secretStore = store; }
-    // Non-empty when the last load or save had to fall back or could not
-    // read a stored password; suitable for showing to the user.
+    // Non-empty when the last load or save could not access a stored password.
     QString secretStorageWarning() const { return m_secretWarning; }
 
 private:

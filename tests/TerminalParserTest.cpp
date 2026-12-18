@@ -23,6 +23,42 @@ int main()
     }
 
     {
+        TerminalScreen screen(2, 10);
+        TerminalParser parser(screen);
+        parser.processBytes(QByteArray("\x1b[91;104mA\x1b[38;5;202;48;5;17mB"
+                                       "\x1b[38;2;12;34;56;48;2;78;90;123mC\x1b[39;49mD"));
+        assert(screen.cellAt(0, 0).foreground == 9);
+        assert(screen.cellAt(0, 0).background == 12);
+        assert(screen.cellAt(0, 1).foreground == 202);
+        assert(screen.cellAt(0, 1).background == 17);
+        assert(screen.cellAt(0, 2).isForegroundRgb);
+        assert(screen.cellAt(0, 2).foregroundRgb == 0x0c2238);
+        assert(screen.cellAt(0, 2).isBackgroundRgb);
+        assert(screen.cellAt(0, 2).backgroundRgb == 0x4e5a7b);
+        assert(!screen.cellAt(0, 3).isForegroundRgb);
+        assert(screen.cellAt(0, 3).foreground == 7);
+        assert(screen.cellAt(0, 3).background == 0);
+    }
+
+    {
+        TerminalScreen screen(3, 8);
+        TerminalParser parser(screen);
+        parser.processBytes(QByteArray("\x1b[107mHi\x1b[1G\x1b[0K"));
+        assert(screen.cellAt(0, 0).character == QChar(' '));
+        assert(screen.cellAt(0, 2).background == 15);
+        assert(screen.cellAt(0, 7).background == 15);
+
+        parser.processBytes(QByteArray("\x1b[2;1H\x1b[2J"));
+        assert(screen.cellAt(0, 0).background == 15);
+        assert(screen.cellAt(2, 7).background == 15);
+
+        parser.processBytes(QByteArray("\x1b[0m\x1b[1;1H\x1b[2X"));
+        assert(screen.cellAt(0, 0).background == 0);
+        assert(screen.cellAt(0, 1).background == 0);
+        assert(screen.cellAt(0, 2).background == 15);
+    }
+
+    {
         TerminalScreen screen(5, 10);
         TerminalParser parser(screen);
 

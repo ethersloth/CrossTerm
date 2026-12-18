@@ -1,4 +1,15 @@
-# CrossTerm 0.7.6
+# CrossTerm 2.0 Preview
+
+The `cross-term-2` branch is an early test build. It uses separate settings,
+profiles and credential storage from CrossTerm 0.7.6. See
+[test build instructions](docs/TEST_BUILD.md) and the
+[implementation plan](docs/IMPLEMENTATION_PLAN.md) for verified features and
+current limits. Build the Linux preview with
+`bash scripts/build_2_preview_linux.sh`; Windows preview packages are built by
+the [preview workflow](.github/workflows/preview-build.yml). Do not use the
+legacy installer for this preview.
+
+## Legacy application documentation
 
 CrossTerm is a Qt 6 desktop terminal and connection manager for Windows and Linux, built with C++20 and CMake.
 
@@ -10,7 +21,7 @@ It provides saved connection profiles, tabbed sessions, local shells, SSH sessio
 
 - Local shell and SSH sessions backed by Windows ConPTY
 - Tabbed terminal workspace with a dockable session tree
-- Saved connection profiles for local shell and SSH connections
+- Saved connection profiles for local shell, SSH, and serial connections
 - Named commands saved per connection profile and run from the active session
 - SSH host, port, username, and private-key configuration
 - Per-profile fonts, terminal settings, appearance options, and session logging
@@ -45,6 +56,14 @@ SSH sessions use the Windows OpenSSH client. Ensure `ssh.exe` is available on `P
 For key authentication, configure the private-key path in the session profile.
 
 Password authentication and first-time host-key confirmation must be completed through your SSH configuration before a non-interactive transfer begins.
+
+## Serial Sessions
+
+Create a **Serial** profile and enter the device path (for example `/dev/ttyUSB1`
+on Linux or `COM3` on Windows), baud rate, data bits, parity, and stop bits.
+The default is 9600 8N1; a 115200 8N1 device requires changing the baud rate
+to 115200. CrossTerm opens the port in raw mode without software or hardware
+flow control. On Linux, the user must have permission to open the device.
 
 ## ZModem Transfers over SSH
 
@@ -244,7 +263,7 @@ third_party/
 ## Current Limitations
 
 - Windows is the current validated package target; Linux packaging requires equivalent end-to-end validation.
-- Serial and Telnet profiles are visible in the UI but are not yet implemented.
+- Telnet profiles are visible in the UI but are not yet implemented.
 - Port forwarding, SFTP/SCP, macros, and scripting are not yet implemented.
 - The terminal engine supports common shell usage and ANSI output but is not yet a complete xterm emulator.
 - Complex full-screen terminal applications may have rendering or input limitations.

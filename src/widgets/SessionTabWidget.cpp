@@ -47,6 +47,7 @@ SessionTabWidget::SessionTabWidget(QWidget *parent)
     layout->addWidget(m_stack, 1);
 
     connect(m_tabBar, &QTabBar::currentChanged, m_stack, &QStackedWidget::setCurrentIndex);
+    connect(m_tabBar, &QTabBar::currentChanged, this, &SessionTabWidget::currentChanged);
     connect(m_tabBar, &QTabBar::tabMoved, this, [this](int from, int to) {
         QWidget *page = m_stack->widget(from);
         m_stack->removeWidget(page);

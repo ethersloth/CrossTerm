@@ -73,7 +73,30 @@ const ThemeColors &colorsFor(Theme::Mode mode)
         QColor(0x16, 0xa3, 0x4a),
         QColor(0xd9, 0x77, 0x06),
     };
-    return mode == Theme::Mode::Dark ? dark : light;
+    static const ThemeColors phosphor{
+        QColor(0x0d, 0x13, 0x10),
+        QColor(0x16, 0x20, 0x1a),
+        QColor(0x20, 0x2d, 0x24),
+        QColor(0x0b, 0x17, 0x11),
+        QColor(0x36, 0x4c, 0x3b),
+        QColor(0xe2, 0xeb, 0xd8),
+        QColor(0x9a, 0xb7, 0x9d),
+        QColor(0x91, 0xd2, 0x9c),
+        QColor(0xaf, 0xe3, 0xb7),
+        QColor(0x0b, 0x17, 0x11),
+        QColor(0x31, 0x59, 0x3a),
+        QColor(0xf0, 0xf6, 0xe7),
+        QColor(0x2b, 0x3d, 0x30),
+        QColor(0xd3, 0x77, 0x6f),
+        QColor(0x9c, 0xd8, 0xa2),
+        QColor(0xda, 0xad, 0x69),
+    };
+    switch (mode) {
+    case Theme::Mode::Dark: return dark;
+    case Theme::Mode::Light: return light;
+    case Theme::Mode::Phosphor: return phosphor;
+    }
+    return phosphor;
 }
 
 // Line icons drawn on a 24x24 grid with a 2-unit round stroke.
@@ -378,12 +401,21 @@ Theme &Theme::instance()
 
 Theme::Mode Theme::modeFromString(const QString &value)
 {
-    return value.compare(QStringLiteral("light"), Qt::CaseInsensitive) == 0 ? Mode::Light : Mode::Dark;
+    if (value.compare(QStringLiteral("light"), Qt::CaseInsensitive) == 0)
+        return Mode::Light;
+    if (value.compare(QStringLiteral("phosphor"), Qt::CaseInsensitive) == 0)
+        return Mode::Phosphor;
+    return Mode::Dark;
 }
 
 QString Theme::modeToString(Mode mode)
 {
-    return mode == Mode::Light ? QStringLiteral("light") : QStringLiteral("dark");
+    switch (mode) {
+    case Mode::Dark: return QStringLiteral("dark");
+    case Mode::Light: return QStringLiteral("light");
+    case Mode::Phosphor: return QStringLiteral("phosphor");
+    }
+    return QStringLiteral("dark");
 }
 
 QColor Theme::color(ColorRole role) const

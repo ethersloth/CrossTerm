@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "connections/LocalShellConnection.h"
 #include "connections/SshConnection.h"
+#include "connections/SerialConnection.h"
 #include "widgets/TerminalWidget.h"
 #include "profiles/ProfileManager.h"
 #include "profiles/ConnectionProfile.h"
@@ -12,9 +13,11 @@
 #include "ui/Theme.h"
 #include "widgets/CommandBar.h"
 #include "widgets/SessionTabWidget.h"
+#include "ai/AiAssistantWidget.h"
 
 #include <QAction>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QColor>
 #include <QColorDialog>
 #include <QComboBox>
@@ -54,6 +57,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <QUuid>
 
 #include <functional>
 
@@ -148,19 +152,33 @@ protected:
 };
 }
 
-MainWindow::MainWindow(QWidget *parent)
+MainWindow::MainWindow(QWidget *parent, std::function<void(const QString &, int)> startupProgress)
     : QMainWindow(parent), m_profileManager(new ProfileManager()), m_secretStore(SecretStore::createSystemStore())
 {
-    setWindowTitle(QStringLiteral("CrossTerm 0.7.6"));
+    setWindowTitle(QStringLiteral("CrossTerm 2.0 Preview"));
     resize(1200, 760);
 
     // Load saved profiles; passwords come from the OS keychain when one is available.
     m_profileManager->setSecretStore(m_secretStore.get());
     m_profileManager->loadProfiles();
+    if (startupProgress)
+        startupProgress(QStringLiteral("Profiles loaded"), 1);
 
     buildUi();
     buildMenus();
+    if (startupProgress)
+        startupProgress(QStringLiteral("Workspace ready"), 2);
     populateSessions();
+    if (startupProgress)
+        startupProgress(QStringLiteral("Sessions indexed"), 3);
+
+    const QSettings workspaceSettings;
+    const QByteArray geometry = workspaceSettings.value(QStringLiteral("workspace/windowGeometry")).toByteArray();
+    const QByteArray dockState = workspaceSettings.value(QStringLiteral("workspace/dockState")).toByteArray();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
+    if (!dockState.isEmpty())
+        restoreState(dockState, 1);
 
     const QString secretWarning = m_profileManager->secretStorageWarning();
     statusBar()->showMessage(secretWarning.isEmpty() ? QStringLiteral("Ready") : secretWarning,
@@ -181,6 +199,14 @@ MainWindow::~MainWindow()
         connection->blockSignals(true);
         connection->disconnectSession();
     }
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    QSettings settings;
+    settings.setValue(QStringLiteral("workspace/windowGeometry"), saveGeometry());
+    settings.setValue(QStringLiteral("workspace/dockState"), saveState(1));
+    QMainWindow::closeEvent(event);
 }
 
 TerminalWidget *MainWindow::terminalForPage(QWidget *page)
@@ -281,6 +307,19 @@ void MainWindow::buildUi()
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     resizeDocks({dock}, {280}, Qt::Horizontal);
 
+    m_aiDock = new QDockWidget(QStringLiteral("AI Assistant"), this);
+    m_aiDock->setObjectName(QStringLiteral("AiAssistantDock"));
+    m_aiDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_aiAssistant = new AiAssistantWidget(m_secretStore.get(), m_aiDock);
+    m_aiDock->setWidget(m_aiAssistant);
+    addDockWidget(Qt::RightDockWidgetArea, m_aiDock);
+    resizeDocks({m_aiDock}, {320}, Qt::Horizontal);
+    connect(m_tabs, &SessionTabWidget::currentChanged, this, [this](int index) {
+        QWidget *page = m_tabs->widget(index);
+        m_aiAssistant->setTarget(page ? page->property("sessionId").toString() : QString(),
+                                 page ? page->property("targetLabel").toString() : QString());
+    });
+
     connect(m_sessionTree, &QTreeWidget::itemDoubleClicked,
             this, &MainWindow::openSelectedSession);
     connect(m_sessionTree, &QWidget::customContextMenuRequested,
@@ -302,6 +341,9 @@ void MainWindow::buildMenus()
 {
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
 
+    auto *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+    viewMenu->addAction(m_aiDock->toggleViewAction());
+
     auto *newSession = fileMenu->addAction(QStringLiteral("New &Session..."));
     newSession->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
     connect(newSession, &QAction::triggered, this, &MainWindow::onNewSession);
@@ -309,6 +351,9 @@ void MainWindow::buildMenus()
     auto *newLocal = fileMenu->addAction(QStringLiteral("New &Local Shell"));
     newLocal->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+T")));
     connect(newLocal, &QAction::triggered, this, &MainWindow::onNewLocalShell);
+
+    auto *importProfiles = fileMenu->addAction(QStringLiteral("Import Legacy Profiles..."));
+    connect(importProfiles, &QAction::triggered, this, [this] { importFolder(QString()); });
 
     auto *close = fileMenu->addAction(QStringLiteral("&Close Tab"));
     close->setShortcut(QKeySequence::Close);
@@ -323,7 +368,7 @@ void MainWindow::buildMenus()
     connect(importBackup, &QAction::triggered, this, [this] {
         if (!BackupDialogs::importBackup(this, *m_profileManager))
             return;
-        const QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+        const QSettings settings;
         Theme::instance().apply(Theme::modeFromString(
             settings.value(QStringLiteral("global/theme"), QStringLiteral("dark")).toString()));
         for (const auto &profile : m_profileManager->allProfiles())
@@ -379,13 +424,14 @@ void MainWindow::buildMenus()
     connect(about, &QAction::triggered, this, [this] {
         QMessageBox::about(this,
                            QStringLiteral("About CrossTerm"),
-                           QStringLiteral("CrossTerm 0.7.6\n\n"
+                           QStringLiteral("CrossTerm 2.0 Preview\n\n"
                                           "A cross-platform terminal and connection manager built with C++20 and Qt 6.\n\n"
                                           "Features:\n"
                                           "• VT100 Terminal Emulation\n"
                                           "• Saved Connection Profiles with Folders and Tags\n"
                                           "• Local Shell and SSH Support\n"
-                                          "• Serial and Telnet (coming soon)"));
+                                          "• Serial Support\n"
+                                          "• Telnet (coming soon)"));
     });
 }
 
@@ -834,13 +880,13 @@ void MainWindow::reconcileSessionTree()
 
 QStringList MainWindow::recentSessionNames() const
 {
-    QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    QSettings settings;
     return settings.value(QStringLiteral("session/recentNames")).toStringList();
 }
 
 void MainWindow::pushRecentSession(const QString &name)
 {
-    QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    QSettings settings;
     QStringList recents = settings.value(QStringLiteral("session/recentNames")).toStringList();
     recents.removeAll(name);
     recents.prepend(name);
@@ -879,6 +925,10 @@ void MainWindow::exportFolder(const QString &rootPath)
             continue;
 
         ConnectionProfile exported = profile;
+        QMap<QString, QString> safeProperties = exported.allProperties();
+        safeProperties.remove(QStringLiteral("ssh_password"));
+        safeProperties.remove(QStringLiteral("ssh_password_store"));
+        exported.setAllProperties(safeProperties);
         if (rootPath.isEmpty()) {
             // keep folder as-is
         } else if (profileFolder == rootPath) {
@@ -903,7 +953,7 @@ void MainWindow::exportFolder(const QString &rootPath)
     file.write(QJsonDocument(root).toJson());
     file.close();
 
-    statusBar()->showMessage(QStringLiteral("Exported %1 session(s) to %2")
+    statusBar()->showMessage(QStringLiteral("Exported %1 session(s) without credentials to %2")
                                   .arg(profilesArray.size()).arg(filePath), 3500);
 }
 
@@ -921,10 +971,15 @@ void MainWindow::importFolder(const QString &targetPath)
                               QStringLiteral("Failed to read file: %1").arg(filePath));
         return;
     }
+    if (file.size() > 4 * 1024 * 1024) {
+        QMessageBox::warning(this, QStringLiteral("Import Sessions"),
+                             QStringLiteral("The profile file exceeds the 4 MiB import limit."));
+        return;
+    }
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     file.close();
 
-    if (!doc.isObject()) {
+    if (!doc.isObject() && !doc.isArray()) {
         QMessageBox::warning(this, QStringLiteral("Import Sessions"),
                              QStringLiteral("'%1' isn't a valid CrossTerm session export.").arg(filePath));
         return;
@@ -932,24 +987,81 @@ void MainWindow::importFolder(const QString &targetPath)
 
     const QJsonObject root = doc.object();
     const QJsonArray foldersArray = root[QStringLiteral("folders")].toArray();
-    const QJsonArray profilesArray = root[QStringLiteral("profiles")].toArray();
+    const QJsonArray profilesArray = doc.isArray() ? doc.array()
+                                                  : root[QStringLiteral("profiles")].toArray();
 
-    for (const auto &value : foldersArray) {
-        const QString relPath = value.toString();
-        if (relPath.isEmpty())
+    QList<ConnectionProfile> candidates;
+    QStringList validFolders;
+    for (const QJsonValue &value : foldersArray) {
+        const QString path = value.toString();
+        const QStringList segments = path.split(QLatin1Char('/'));
+        if (!path.isEmpty() && !path.startsWith(QLatin1Char('/')) && path.size() <= 512
+            && !path.contains(QLatin1Char('\\')) && !segments.contains(QStringLiteral(".."))
+            && !segments.contains(QStringLiteral(".")))
+            validFolders.append(path);
+    }
+    int credentialsOmitted = 0;
+    int invalidProfiles = 0;
+    for (const QJsonValue &value : profilesArray) {
+        if (!value.isObject()) {
+            ++invalidProfiles;
             continue;
+        }
+        const QJsonObject object = value.toObject();
+        const QString name = object.value(QStringLiteral("name")).toString().trimmed();
+        const int type = object.value(QStringLiteral("type")).toInt(-1);
+        if (name.isEmpty() || name.size() > 128 || type < 0 || type > 3
+            || !object.value(QStringLiteral("properties")).isObject()) {
+            ++invalidProfiles;
+            continue;
+        }
+        ConnectionProfile profile = ConnectionProfile::fromJson(object);
+        QMap<QString, QString> properties = profile.allProperties();
+        if (properties.contains(QStringLiteral("ssh_password"))
+            || properties.contains(QStringLiteral("ssh_password_store")))
+            ++credentialsOmitted;
+        properties.remove(QStringLiteral("ssh_password"));
+        properties.remove(QStringLiteral("ssh_password_store"));
+        profile.setAllProperties(properties);
+        const QString folder = profile.folder();
+        const QStringList segments = folder.split(QLatin1Char('/'));
+        if (folder.startsWith(QLatin1Char('/')) || folder.size() > 512
+            || folder.contains(QLatin1Char('\\')) || segments.contains(QStringLiteral(".."))
+            || segments.contains(QStringLiteral(".")))
+            profile.setFolder(QString());
+        candidates.append(profile);
+    }
+
+    if (QMessageBox::question(
+            this, QStringLiteral("Import Sessions — Dry Run"),
+            QStringLiteral("Ready to import %1 valid profile(s) and %2 folder(s).\n"
+                           "%3 invalid profile(s) will be skipped.\n"
+                           "Credentials for %4 profile(s) are omitted and must be re-entered.\n\n"
+                           "The source file will not be changed. Continue?")
+                .arg(candidates.size()).arg(validFolders.size())
+                .arg(invalidProfiles).arg(credentialsOmitted),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+
+    const QString currentProfilesPath = m_profileManager->profilesPath();
+    if (QFileInfo::exists(currentProfilesPath)) {
+        const QString safetyCopy = currentProfilesPath + QStringLiteral(".before-import-")
+            + QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddTHHmmsszzzZ"));
+        if (!QFile::copy(currentProfilesPath, safetyCopy)) {
+            QMessageBox::critical(this, QStringLiteral("Import Sessions"),
+                                  QStringLiteral("Could not create the safety copy. Import cancelled."));
+            return;
+        }
+        QFile::setPermissions(safetyCopy, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+
+    for (const QString &relPath : validFolders) {
         const QString absPath = targetPath.isEmpty() ? relPath : targetPath + QStringLiteral("/") + relPath;
         m_profileManager->addFolder(absPath);
     }
 
     int imported = 0;
-    for (const auto &value : profilesArray) {
-        if (!value.isObject())
-            continue;
-
-        ConnectionProfile profile = ConnectionProfile::fromJson(value.toObject());
-        if (profile.name().isEmpty())
-            continue;
+    for (ConnectionProfile profile : candidates) {
 
         QString uniqueName = profile.name();
         int suffix = 2;
@@ -967,6 +1079,7 @@ void MainWindow::importFolder(const QString &targetPath)
     }
 
     if (!m_profileManager->saveProfiles()) {
+        m_profileManager->loadProfiles();
         QMessageBox::critical(this, QStringLiteral("Import Sessions"),
                               QStringLiteral("Failed to save the imported sessions."));
         return;
@@ -986,14 +1099,19 @@ void MainWindow::onGlobalOptions()
     auto *layout = new QVBoxLayout(&dialog);
     auto *form = new QFormLayout();
 
-    QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    QSettings settings;
     const QString defaultLogDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/logs");
 
     auto *themeMode = new QComboBox(&dialog);
+    themeMode->addItem(QStringLiteral("Phosphor"), Theme::modeToString(Theme::Mode::Phosphor));
     themeMode->addItem(QStringLiteral("Dark"), Theme::modeToString(Theme::Mode::Dark));
     themeMode->addItem(QStringLiteral("Light"), Theme::modeToString(Theme::Mode::Light));
     themeMode->setCurrentIndex(themeMode->findData(Theme::modeToString(Theme::instance().mode())));
     form->addRow(QStringLiteral("Theme:"), themeMode);
+
+    auto *showSplash = new QCheckBox(QStringLiteral("Show startup artwork"), &dialog);
+    showSplash->setChecked(settings.value(QStringLiteral("global/showSplash"), true).toBool());
+    form->addRow(showSplash);
 
     auto *enableLoggingByDefault = new QCheckBox(QStringLiteral("Enable logging by default for new sessions"), &dialog);
     enableLoggingByDefault->setChecked(settings.value(QStringLiteral("global/loggingEnabledByDefault"), false).toBool());
@@ -1070,6 +1188,7 @@ void MainWindow::onGlobalOptions()
         return;
 
     settings.setValue(QStringLiteral("global/loggingEnabledByDefault"), enableLoggingByDefault->isChecked());
+    settings.setValue(QStringLiteral("global/showSplash"), showSplash->isChecked());
     settings.setValue(QStringLiteral("global/logDirectory"), logDirectory->text().trimmed());
     settings.setValue(QStringLiteral("global/scrollbackLines"), scrollbackLines->value());
     settings.setValue(QStringLiteral("global/fontFamily"), fontFamily->currentFont().family());
@@ -1098,7 +1217,7 @@ void MainWindow::openProfileSession(const ConnectionProfile &profile)
         return;
 
     auto *terminal = new TerminalWidget(m_tabs);
-    QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    QSettings settings;
     const QString defaultFontFamily = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
     const QString sessionFontFamily = profile.hasProperty(QStringLiteral("font_family"))
         ? profile.fontFamily()
@@ -1150,16 +1269,18 @@ void MainWindow::openProfileSession(const ConnectionProfile &profile)
                                        profile.sshUsername(),
                                        profile.sshPrivateKey(),
                                        profile.sshPassword(),
-                                       terminal);
+                                       terminal,
+                                       profile.property(QStringLiteral("ssh_config")));
         break;
     }
 
     case ConnectionProfile::ConnectionType::Serial:
-        // TODO: Implement Serial connection
-        QMessageBox::information(this, QStringLiteral("Coming Soon"),
-                                QStringLiteral("Serial support is coming in a future release."));
-        terminal->deleteLater();
-        return;
+        connection = new SerialConnection(profile.serialPort(), profile.serialBaud(),
+                                          profile.serialDataBits(),
+                                          profile.property(QStringLiteral("serial_parity"), QStringLiteral("None")),
+                                          profile.property(QStringLiteral("serial_stopbits"), QStringLiteral("1")).toInt(),
+                                          terminal);
+        break;
 
     case ConnectionProfile::ConnectionType::Telnet:
         // TODO: Implement Telnet connection
@@ -1178,6 +1299,8 @@ void MainWindow::openProfileSession(const ConnectionProfile &profile)
 
     auto *page = new QWidget(m_tabs);
     page->setProperty("profileName", profile.name());
+    page->setProperty("sessionId", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    page->setProperty("targetLabel", connection->displayName());
     auto *pageLayout = new QVBoxLayout(page);
     pageLayout->setContentsMargins(0, 0, 0, 0);
     pageLayout->setSpacing(0);

@@ -574,28 +574,19 @@ void TerminalParser::handleEraseDisplay(int mode)
     switch (mode) {
     case 0:  // Erase from cursor to end of display
         m_screen.clearToEndOfLine();
-        for (int r = cursor.row + 1; r < m_screen.rows(); ++r) {
-            for (int c = 0; c < m_screen.columns(); ++c) {
-                m_screen.cellAt(r, c).reset();
-            }
-        }
+        for (int r = cursor.row + 1; r < m_screen.rows(); ++r)
+            m_screen.eraseCells(r, 0, m_screen.columns() - 1);
         break;
 
     case 1:  // Erase from start of display to cursor
-        for (int r = 0; r < cursor.row; ++r) {
-            for (int c = 0; c < m_screen.columns(); ++c) {
-                m_screen.cellAt(r, c).reset();
-            }
-        }
+        for (int r = 0; r < cursor.row; ++r)
+            m_screen.eraseCells(r, 0, m_screen.columns() - 1);
         m_screen.clearFromStartOfLine();
         break;
 
     case 2:  // Erase entire display
-        for (int r = 0; r < m_screen.rows(); ++r) {
-            for (int c = 0; c < m_screen.columns(); ++c) {
-                m_screen.cellAt(r, c).reset();
-            }
-        }
+        for (int r = 0; r < m_screen.rows(); ++r)
+            m_screen.eraseCells(r, 0, m_screen.columns() - 1);
         break;
 
     case 3:  // Erase scrollback only (xterm behavior)
@@ -653,11 +644,55 @@ void TerminalParser::handleSelectGraphicRendition(const QByteArray &params)
     if (!current.isEmpty())
         parts << current;
 
-    for (const auto &part : parts) {
+    for (int index = 0; index < parts.size(); ++index) {
+        const auto &part = parts[index];
         if (part.isEmpty())
             continue;
 
         int code = part.toInt();
+        if ((code == 38 || code == 48) && index + 2 < parts.size()
+            && parts[index + 1] == QStringLiteral("5")) {
+            bool valid = false;
+            const int color = parts[index + 2].toInt(&valid);
+            if (valid && color >= 0 && color <= 255) {
+                if (code == 38)
+                    defaultCell.foreground = static_cast<uint8_t>(color);
+                else
+                    defaultCell.background = static_cast<uint8_t>(color);
+                if (code == 38)
+                    defaultCell.isForegroundExtended = true;
+                else
+                    defaultCell.isBackgroundExtended = true;
+                if (code == 38)
+                    defaultCell.isForegroundRgb = false;
+                else
+                    defaultCell.isBackgroundRgb = false;
+            }
+            index += 2;
+            continue;
+        }
+        if ((code == 38 || code == 48) && index + 4 < parts.size()
+            && parts[index + 1] == QStringLiteral("2")) {
+            bool valid[3]{};
+            int rgb[3]{};
+            for (int channel = 0; channel < 3; ++channel)
+                rgb[channel] = parts[index + 2 + channel].toInt(&valid[channel]);
+            if (valid[0] && valid[1] && valid[2]
+                && std::all_of(std::begin(rgb), std::end(rgb), [](int value) { return value >= 0 && value <= 255; })) {
+                const uint32_t color = (static_cast<uint32_t>(rgb[0]) << 16)
+                                     | (static_cast<uint32_t>(rgb[1]) << 8)
+                                     | static_cast<uint32_t>(rgb[2]);
+                if (code == 38) {
+                    defaultCell.isForegroundRgb = true;
+                    defaultCell.foregroundRgb = color;
+                } else {
+                    defaultCell.isBackgroundRgb = true;
+                    defaultCell.backgroundRgb = color;
+                }
+            }
+            index += 4;
+            continue;
+        }
 
         switch (code) {
         case 0:  // Reset all attributes
@@ -729,30 +764,42 @@ void TerminalParser::handleSelectGraphicRendition(const QByteArray &params)
         case 30: case 31: case 32: case 33:
         case 34: case 35: case 36: case 37:
             defaultCell.foreground = code - 30;
+            defaultCell.isForegroundExtended = false;
+            defaultCell.isForegroundRgb = false;
             break;
 
         case 90: case 91: case 92: case 93:  // Bright foreground
         case 94: case 95: case 96: case 97:
             defaultCell.foreground = (code - 90) + 8;
+            defaultCell.isForegroundExtended = false;
+            defaultCell.isForegroundRgb = false;
             break;
 
         // Background colors
         case 40: case 41: case 42: case 43:
         case 44: case 45: case 46: case 47:
             defaultCell.background = code - 40;
+            defaultCell.isBackgroundExtended = false;
+            defaultCell.isBackgroundRgb = false;
             break;
 
         case 100: case 101: case 102: case 103:  // Bright background
         case 104: case 105: case 106: case 107:
             defaultCell.background = (code - 100) + 8;
+            defaultCell.isBackgroundExtended = false;
+            defaultCell.isBackgroundRgb = false;
             break;
 
         case 39:  // Default foreground
             defaultCell.foreground = 7;
+            defaultCell.isForegroundExtended = false;
+            defaultCell.isForegroundRgb = false;
             break;
 
         case 49:  // Default background
             defaultCell.background = 0;
+            defaultCell.isBackgroundExtended = false;
+            defaultCell.isBackgroundRgb = false;
             break;
 
         default:

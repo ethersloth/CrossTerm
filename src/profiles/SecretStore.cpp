@@ -53,7 +53,7 @@ public:
 private:
     static std::wstring targetName(const QString &account)
     {
-        return (QStringLiteral("CrossTerm/") + account).toStdWString();
+        return (QStringLiteral("CrossTerm2Preview/") + account).toStdWString();
     }
 };
 }
@@ -168,7 +168,7 @@ public:
 
         QVariantMap properties;
         properties.insert(QStringLiteral("org.freedesktop.Secret.Item.Label"),
-                          QStringLiteral("CrossTerm: %1").arg(account));
+                          QStringLiteral("CrossTerm 2 Preview: %1").arg(account));
         properties.insert(QStringLiteral("org.freedesktop.Secret.Item.Attributes"),
                           QVariant::fromValue(attributes(account)));
 
@@ -213,7 +213,7 @@ private:
 
     static StringMap attributes(const QString &account)
     {
-        return {{QStringLiteral("application"), QStringLiteral("CrossTerm")},
+        return {{QStringLiteral("application"), QStringLiteral("CrossTerm2Preview")},
                 {QStringLiteral("crossterm-profile"), account}};
     }
 

@@ -73,8 +73,10 @@ ConnectionProfile NewSessionDialog::createProfile() const
 
     case ConnectionProfile::ConnectionType::Serial:
         profile.setSerialPort(m_serialPort->text());
-        profile.setSerialBaud(m_serialBaud->value());
+        profile.setSerialBaud(m_serialBaud->currentData().toInt());
         profile.setSerialDataBits(m_serialDataBits->value());
+        profile.setProperty(QStringLiteral("serial_parity"), m_serialParity->currentText());
+        profile.setProperty(QStringLiteral("serial_stopbits"), QString::number(m_serialStopBits->value()));
         break;
 
     case ConnectionProfile::ConnectionType::Telnet:
@@ -170,7 +172,7 @@ void NewSessionDialog::buildUi()
     connect(m_logBrowseBtn, &QPushButton::clicked, this, [this]() {
         QString startPath = m_logPathEdit->text().trimmed();
         if (startPath.isEmpty()) {
-            QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+            QSettings settings;
             startPath = settings.value(QStringLiteral("global/logDirectory"),
                                        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/logs")).toString();
         } else {
@@ -191,7 +193,7 @@ void NewSessionDialog::buildUi()
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(connectBtn, &QPushButton::clicked, this, &QDialog::accept);
 
-    QSettings settings(QStringLiteral("CrossTerm"), QStringLiteral("CrossTerm"));
+    QSettings settings;
     const bool defaultLogEnabled = settings.value(QStringLiteral("global/loggingEnabledByDefault"), false).toBool();
     const QString defaultLogDir = settings.value(QStringLiteral("global/logDirectory"),
                                                  QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/logs")).toString();
@@ -211,6 +213,7 @@ void NewSessionDialog::buildCategoryPages()
 {
     auto *connectionPage = new QWidget(this);
     auto *connectionLayout = new QFormLayout(connectionPage);
+    m_connectionLayout = connectionLayout;
     connectionLayout->setContentsMargins(0, 0, 0, 0);
 
     m_profileCombo = new QComboBox(this);
@@ -280,6 +283,9 @@ void NewSessionDialog::buildCategoryPages()
         if (!filePath.isEmpty())
             m_sshPrivateKey->setText(filePath);
     });
+
+    buildSerialUI();
+    buildTelnetUI();
 
     auto *loggingGroup = new QGroupBox(QStringLiteral("Session Logging"), this);
     auto *loggingLayout = new QFormLayout(loggingGroup);
@@ -523,16 +529,20 @@ void NewSessionDialog::buildSSHUI()
 void NewSessionDialog::buildSerialUI()
 {
     auto *widget = new QWidget(this);
+    m_serialSettingsWidget = widget;
     auto *layout = new QFormLayout(widget);
+    layout->setContentsMargins(0, 0, 0, 0);
 
     m_serialPort = new QLineEdit(this);
     m_serialPort->setPlaceholderText(QStringLiteral("/dev/ttyUSB0 or COM3"));
     layout->addRow(QStringLiteral("Port:"), m_serialPort);
 
-    m_serialBaud = new QSpinBox(this);
-    m_serialBaud->setMinimum(300);
-    m_serialBaud->setMaximum(921600);
-    m_serialBaud->setValue(9600);
+    m_serialBaud = new QComboBox(this);
+    for (const int baud : {50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800,
+                           2400, 4800, 9600, 19200, 38400, 57600, 115200,
+                           230400, 460800, 500000, 576000, 921600, 1000000})
+        m_serialBaud->addItem(QString::number(baud), baud);
+    m_serialBaud->setCurrentIndex(m_serialBaud->findData(9600));
     layout->addRow(QStringLiteral("Baud Rate:"), m_serialBaud);
 
     m_serialDataBits = new QSpinBox(this);
@@ -553,13 +563,15 @@ void NewSessionDialog::buildSerialUI()
     m_serialStopBits->setValue(1);
     layout->addRow(QStringLiteral("Stop Bits:"), m_serialStopBits);
 
-    m_optionsStack->addWidget(widget);
+    m_connectionLayout->addRow(widget);
 }
 
 void NewSessionDialog::buildTelnetUI()
 {
     auto *widget = new QWidget(this);
+    m_telnetSettingsWidget = widget;
     auto *layout = new QFormLayout(widget);
+    layout->setContentsMargins(0, 0, 0, 0);
 
     m_telnetHost = new QLineEdit(this);
     m_telnetHost->setPlaceholderText(QStringLiteral("example.com"));
@@ -571,7 +583,7 @@ void NewSessionDialog::buildTelnetUI()
     m_telnetPort->setValue(23);
     layout->addRow(QStringLiteral("Port:"), m_telnetPort);
 
-    m_optionsStack->addWidget(widget);
+    m_connectionLayout->addRow(widget);
 }
 
 void NewSessionDialog::populateProfileList()
@@ -586,8 +598,13 @@ void NewSessionDialog::populateProfileList()
 void NewSessionDialog::onConnectionTypeChanged(int index)
 {
     const bool isSsh = index == static_cast<int>(ConnectionProfile::ConnectionType::SSH);
-    m_sshAuthMethodLabel->setVisible(isSsh);
-    m_sshAuthMethod->setVisible(isSsh);
+    // The SSH fields occupy rows 3–9 of the connection form.
+    for (int row = 3; row <= 9; ++row)
+        m_connectionLayout->setRowVisible(row, isSsh);
+    m_connectionLayout->setRowVisible(m_serialSettingsWidget,
+        index == static_cast<int>(ConnectionProfile::ConnectionType::Serial));
+    m_connectionLayout->setRowVisible(m_telnetSettingsWidget,
+        index == static_cast<int>(ConnectionProfile::ConnectionType::Telnet));
 }
 
 void NewSessionDialog::onLoadProfileClicked()
@@ -710,8 +727,17 @@ void NewSessionDialog::loadProfileIntoUI(const ConnectionProfile &profile)
 
     case ConnectionProfile::ConnectionType::Serial:
         m_serialPort->setText(profile.serialPort());
-        m_serialBaud->setValue(profile.serialBaud());
+        {
+            int baudIndex = m_serialBaud->findData(profile.serialBaud());
+            if (baudIndex < 0) {
+                m_serialBaud->addItem(QString::number(profile.serialBaud()), profile.serialBaud());
+                baudIndex = m_serialBaud->count() - 1;
+            }
+            m_serialBaud->setCurrentIndex(baudIndex);
+        }
         m_serialDataBits->setValue(profile.serialDataBits());
+        m_serialParity->setCurrentText(profile.property(QStringLiteral("serial_parity"), QStringLiteral("None")));
+        m_serialStopBits->setValue(profile.property(QStringLiteral("serial_stopbits"), QStringLiteral("1")).toInt());
         break;
 
     case ConnectionProfile::ConnectionType::Telnet:

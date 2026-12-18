@@ -1,5 +1,8 @@
 #include "SshConnection.h"
 
+#include <QRegularExpression>
+#include <QStandardPaths>
+
 #ifdef Q_OS_WIN
 #include "WindowsPty.h"
 #include <QDir>
@@ -15,18 +18,56 @@
 #include <vector>
 #endif
 
+namespace {
+bool validTarget(const QString &host, const QString &username, int port)
+{
+    static const QRegularExpression unsafe(QStringLiteral("[\\x00-\\x1f\\x7f]"));
+    return !host.trimmed().isEmpty() && host == host.trimmed()
+        && !host.contains(unsafe) && !username.contains(unsafe)
+        && port >= 1 && port <= 65535;
+}
+
+#ifdef Q_OS_WIN
+// Quote a single argument for the Windows C runtime parser used by ssh.exe.
+QString quoteWindowsArgument(const QString &argument)
+{
+    QString quoted = QStringLiteral("\"");
+    int slashes = 0;
+    for (const QChar character : argument) {
+        if (character == QLatin1Char('\\')) {
+            ++slashes;
+            continue;
+        }
+        if (character == QLatin1Char('"')) {
+            quoted += QString(slashes * 2 + 1, QLatin1Char('\\'));
+            quoted += character;
+        } else {
+            quoted += QString(slashes, QLatin1Char('\\'));
+            quoted += character;
+        }
+        slashes = 0;
+    }
+    quoted += QString(slashes * 2, QLatin1Char('\\'));
+    quoted += QLatin1Char('"');
+    return quoted;
+}
+#endif
+}
+
 SshConnection::SshConnection(const QString &host,
                              int port,
                              const QString &username,
                              const QString &privateKey,
                              const QString &password,
-                             QObject *parent)
+                             QObject *parent,
+                             const QString &configPath)
     : IConnection(parent)
     , m_host(host)
     , m_port(port)
     , m_username(username)
     , m_privateKey(privateKey)
     , m_password(password)
+    , m_configPath(configPath)
 {
 #ifdef Q_OS_WIN
     m_pty = new WindowsPty(this);
@@ -79,8 +120,8 @@ void SshConnection::connectSession()
     if (isConnected())
         return;
 
-    if (m_host.trimmed().isEmpty()) {
-        emit errorOccurred(QStringLiteral("SSH host is required"));
+    if (!validTarget(m_host, m_username, m_port)) {
+        emit errorOccurred(QStringLiteral("Invalid SSH host, username, or port"));
         return;
     }
 
@@ -89,10 +130,22 @@ void SshConnection::connectSession()
 
     // -t forces remote pty allocation; the pseudo console makes our stdin a real
     // terminal, so ssh can also prompt for passwords and host-key confirmation.
-    QString commandLine = QStringLiteral("ssh -t -p %1").arg(m_port);
+    const QString sshExecutable = QStandardPaths::findExecutable(QStringLiteral("ssh.exe"));
+    if (sshExecutable.isEmpty()) {
+        emit errorOccurred(QStringLiteral("OpenSSH client ssh.exe was not found"));
+        return;
+    }
+    QStringList arguments{QStringLiteral("-t"), QStringLiteral("-p"), QString::number(m_port)};
+    if (!m_configPath.isEmpty())
+        arguments << QStringLiteral("-F") << m_configPath;
     if (!m_privateKey.trimmed().isEmpty())
-        commandLine += QStringLiteral(" -i \"%1\"").arg(QDir::toNativeSeparators(m_privateKey.trimmed()));
-    commandLine += QStringLiteral(" \"%1\"").arg(buildTarget());
+        arguments << QStringLiteral("-i") << QDir::toNativeSeparators(m_privateKey.trimmed());
+    if (!m_username.isEmpty())
+        arguments << QStringLiteral("-l") << m_username;
+    arguments << QStringLiteral("--") << m_host;
+    QString commandLine = quoteWindowsArgument(sshExecutable);
+    for (const QString &argument : arguments)
+        commandLine += QLatin1Char(' ') + quoteWindowsArgument(argument);
 
     QString error;
     if (!m_pty->start(commandLine, m_rows, m_columns, &error)) {
@@ -134,8 +187,8 @@ void SshConnection::connectSession()
     if (isConnected())
         return;
 
-    if (m_host.trimmed().isEmpty()) {
-        emit errorOccurred(QStringLiteral("SSH host is required"));
+    if (!validTarget(m_host, m_username, m_port)) {
+        emit errorOccurred(QStringLiteral("Invalid SSH host, username, or port"));
         return;
     }
 
@@ -160,12 +213,23 @@ void SshConnection::connectSession()
         argStore.emplace_back("-p");
         argStore.emplace_back(QString::number(m_port).toUtf8());
 
+        if (!m_configPath.isEmpty()) {
+            argStore.emplace_back("-F");
+            argStore.emplace_back(m_configPath.toUtf8());
+        }
+
         if (!m_privateKey.trimmed().isEmpty()) {
             argStore.emplace_back("-i");
             argStore.emplace_back(m_privateKey.trimmed().toUtf8());
         }
 
-        argStore.emplace_back(buildTarget().toUtf8());
+        if (!m_username.isEmpty()) {
+            argStore.emplace_back("-l");
+            argStore.emplace_back(m_username.toUtf8());
+        }
+
+        argStore.emplace_back("--");
+        argStore.emplace_back(m_host.toUtf8());
 
         std::vector<char *> argv;
         argv.reserve(argStore.size() + 1);

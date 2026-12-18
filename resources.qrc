@@ -5,4 +5,7 @@
         <file>assets/chevron-up.png</file>
         <file>assets/chevron-down.png</file>
     </qresource>
+    <qresource prefix="/startup">
+        <file>assets/crossterm2/splash-background.png</file>
+    </qresource>
 </RCC>

@@ -31,6 +31,10 @@ public:
     uint8_t background = 0;  // ANSI color (0-7, or 256-color index)
     bool isForegroundExtended = false;  // True if using 256-color or RGB
     bool isBackgroundExtended = false;  // True if using 256-color or RGB
+    bool isForegroundRgb = false;
+    bool isBackgroundRgb = false;
+    uint32_t foregroundRgb = 0;
+    uint32_t backgroundRgb = 0;
 
     void reset();
     bool hasAttribute(Attribute attr) const { return (attributes & static_cast<uint8_t>(attr)) != 0; }

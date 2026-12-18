@@ -1,0 +1,72 @@
+name: CrossTerm 2 Preview Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cross-term-2]
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev openssh-server xvfb
+      - run: bash scripts/build_2_preview_linux.sh
+      - run: bash tests/ssh_connection_integration.sh build-linux-preview/SshConnectionTest
+      - name: Smoke test desktop launch
+        run: |
+          mkdir -p /tmp/crossterm2-ci-config /tmp/crossterm2-ci-data
+          XDG_CONFIG_HOME=/tmp/crossterm2-ci-config XDG_DATA_HOME=/tmp/crossterm2-ci-data \
+            xvfb-run -a dist/CrossTerm-2.0.0-preview.1-linux-x86_64/bin/CrossTerm --smoke-test
+          test -f /tmp/crossterm2-ci-config/EtherSloth/CrossTerm2Preview.conf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrossTerm-2-preview-linux-x86_64
+          path: dist/CrossTerm-2.0.0-preview.1-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build package
+        shell: cmd
+        run: call build_windows.bat
+      - name: Run tests
+        shell: pwsh
+        run: |
+          foreach ($test in "TerminalParserTest", "BackupTest", "KeyPermissionsTest", "SseParserTest") {
+            & ".\build-windows\$test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
+          }
+      - name: Smoke test desktop launch
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath ".\dist\windows\bin\CrossTerm.exe" -ArgumentList "--smoke-test" -PassThru
+          if (-not $app.WaitForExit(15000)) { $app.Kill(); throw "Preview GUI did not exit" }
+          if ($app.ExitCode -ne 0) { throw "Preview GUI exited with $($app.ExitCode)" }
+      - name: Package preview with test notes
+        shell: pwsh
+        run: |
+          Copy-Item docs/TEST_BUILD.md dist/windows/README-TEST-BUILD.md
+          Compress-Archive -Path dist/windows/bin,dist/windows/README-TEST-BUILD.md,LICENSE -DestinationPath dist/CrossTerm-2.0.0-preview.1-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrossTerm-2-preview-windows-x64
+          path: dist/CrossTerm-2.0.0-preview.1-windows-x64.zip
+          if-no-files-found: error

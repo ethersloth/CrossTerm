@@ -12,8 +12,8 @@ class SecretStore
 public:
     virtual ~SecretStore() = default;
 
-    // False when no keychain can be reached; callers then keep passwords in
-    // the profiles file as before.
+    // False when no keychain can be reached; profiles containing passwords
+    // cannot be saved until a credential vault is available.
     virtual bool isAvailable() = 0;
     virtual std::optional<QString> read(const QString &account) = 0;
     virtual bool write(const QString &account, const QString &secret) = 0;

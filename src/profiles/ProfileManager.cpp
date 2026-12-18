@@ -4,6 +4,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -236,14 +237,17 @@ bool ProfileManager::saveProfiles()
     }
 
     const bool storeAvailable = m_secretStore && m_secretStore->isAvailable();
-    int plainTextFallbacks = 0;
     QSet<QString> stillStored;
 
     QJsonArray profilesArray;
     for (const auto &profile : m_profiles) {
         QJsonObject json = profile.toJson();
         const QString password = profile.sshPassword();
-        if (storeAvailable && !password.isEmpty()) {
+        if (!password.isEmpty()) {
+            if (!storeAvailable) {
+                m_secretWarning = QStringLiteral("Could not save profiles: the OS credential vault is unavailable. SSH passwords remain in memory only.");
+                return false;
+            }
             const auto stored = m_storedSecrets.constFind(profile.name());
             const bool upToDate = stored != m_storedSecrets.constEnd() && *stored == password;
             if (upToDate || m_secretStore->write(profile.name(), password)) {
@@ -255,28 +259,14 @@ bool ProfileManager::saveProfiles()
                 props.insert(kPasswordStoreProperty, kPasswordStoreKeychain);
                 json[QStringLiteral("properties")] = props;
             } else {
-                ++plainTextFallbacks;
+                m_secretWarning = QStringLiteral("Could not save profiles: an SSH password could not be stored in the OS credential vault.");
+                return false;
             }
         }
         profilesArray.append(json);
     }
 
-    // Drop keychain entries for sessions that were deleted, renamed, or had
-    // their password cleared.
-    if (storeAvailable) {
-        for (auto it = m_storedSecrets.begin(); it != m_storedSecrets.end();) {
-            if (!stillStored.contains(it.key()) && m_secretStore->remove(it.key()))
-                it = m_storedSecrets.erase(it);
-            else
-                ++it;
-        }
-    }
-
-    if (plainTextFallbacks > 0) {
-        m_secretWarning = QStringLiteral("Could not save %1 password(s) to %2; they were kept in the profiles file instead.")
-                              .arg(plainTextFallbacks)
-                              .arg(m_secretStore->name());
-    } else if (m_unreadableSecrets.isEmpty()) {
+    if (m_unreadableSecrets.isEmpty()) {
         m_secretWarning.clear();
     }
 
@@ -291,24 +281,33 @@ bool ProfileManager::saveProfiles()
 
     QJsonDocument doc(root);
 
-    // Owner-only on Unix: the file can still hold passwords when no keychain
-    // is available. On Windows it inherits the per-user AppData ACL; Qt's
-    // permission bits produce a misleading ACL there (see PrivateKeyPermissions.h).
-    QFile file(m_profilesPath);
+    // Atomic replacement keeps the previous profile file if writing fails.
+    QSaveFile file(m_profilesPath);
 #ifdef Q_OS_WIN
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    if (!file.open(QIODevice::WriteOnly))
         return false;
 #else
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    if (!file.open(QIODevice::WriteOnly))
         return false;
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 #endif
 
     const QByteArray data = doc.toJson();
-    const bool written = file.write(data) == data.size();
-    file.close();
+    if (file.write(data) != data.size())
+        return false;
+    if (!file.commit())
+        return false;
 
-    return written;
+    // Remove retired vault entries only after the new file is safely in place.
+    if (storeAvailable) {
+        for (auto it = m_storedSecrets.begin(); it != m_storedSecrets.end();) {
+            if (!stillStored.contains(it.key()) && m_secretStore->remove(it.key()))
+                it = m_storedSecrets.erase(it);
+            else
+                ++it;
+        }
+    }
+    return true;
 }
 
 QString ProfileManager::getDefaultProfilesPath() const
