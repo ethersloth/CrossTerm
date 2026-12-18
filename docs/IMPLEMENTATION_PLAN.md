@@ -8,7 +8,7 @@ Progress is recorded only for implemented and verified work.
 - [x] Create successor development branch without altering `main` or releases.
 - [x] Record architecture and immediate limitations.
 - [x] Bring approved splash background and icon concept into a separate asset directory; keep legacy logo.
-- [ ] Complete dependency/SBOM and distribution license review.
+- [ ] Complete dependency/SBOM and distribution license review. A preliminary linked-component inventory and preview notices are in `THIRD_PARTY_NOTICES.md`.
 
 ## M1: usable desktop slice
 

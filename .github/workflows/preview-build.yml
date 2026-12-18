@@ -64,7 +64,11 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item docs/TEST_BUILD.md dist/windows/README-TEST-BUILD.md
-          Compress-Archive -Path dist/windows/bin,dist/windows/README-TEST-BUILD.md,LICENSE -DestinationPath dist/CrossTerm-2.0.0-preview.1-windows-x64.zip -Force
+          New-Item -ItemType Directory -Force dist/windows/notices | Out-Null
+          Copy-Item docs/THIRD_PARTY_NOTICES.md dist/windows/notices/
+          Copy-Item third_party/monocypher/LICENCE.md dist/windows/notices/Monocypher-LICENCE.md
+          Copy-Item third_party/lrzsz/COPYING dist/windows/notices/lrzsz-COPYING
+          Compress-Archive -Path dist/windows/bin,dist/windows/notices,dist/windows/README-TEST-BUILD.md,LICENSE -DestinationPath dist/CrossTerm-2.0.0-preview.1-windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: CrossTerm-2-preview-windows-x64
