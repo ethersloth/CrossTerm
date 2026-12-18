@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { backend, type SysSnapshot } from '../backend';
-import { activeSession, useStore } from '../store';
+import { activeSession, errText, getState, useStore } from '../store';
 import { IconBars } from '../ui/icons';
 
 const HISTORY = 48;
@@ -56,25 +56,45 @@ interface Hist {
   tx: number[];
 }
 
+/** Which machine the panel shows: the active SSH session's device, else this workstation. */
+function sourceOf(): { key: string; remote?: string; label: string } {
+  const s = getState();
+  const a = activeSession(s);
+  if (a?.kind === 'ssh' && a.state === 'connected' && a.remote) return { key: a.remote, remote: a.remote, label: a.label };
+  return { key: 'local', label: s.info?.hostname ?? 'local' };
+}
+
 export function TelemetryPanel() {
   const [snap, setSnap] = useState<SysSnapshot | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const hist = useRef<Hist>({ cpu: [], mem: [], rx: [], tx: [] });
   const prev = useRef<SysSnapshot | null>(null);
+  const srcKey = useRef('');
   const [net, setNet] = useState({ rx: 0, tx: 0 });
   const session = useStore((s) => activeSession(s));
+  const sourceKey = session?.kind === 'ssh' && session.state === 'connected' ? session.remote : 'local';
 
   useEffect(() => {
     let stop = false;
     let timer: number;
     const tick = async () => {
+      const src = sourceOf();
+      if (src.key !== srcKey.current) {
+        srcKey.current = src.key;
+        hist.current = { cpu: [], mem: [], rx: [], tx: [] };
+        prev.current = null;
+        setSnap(null);
+        setErr(null);
+        setNet({ rx: 0, tx: 0 });
+      }
       if (!document.hidden) {
         try {
-          const s = await backend.sys();
+          const s = src.remote ? await backend.remoteSys(src.remote) : await backend.sys();
+          if (stop || srcKey.current !== src.key) return;
           const p = prev.current;
           const push = (a: number[], v: number) => { a.push(v); if (a.length > HISTORY) a.shift(); };
           if (s.cpu) push(hist.current.cpu, s.cpu.total);
-          push(hist.current.mem, 100 * (1 - s.mem.available / s.mem.total));
+          if (s.mem.total) push(hist.current.mem, 100 * (1 - s.mem.available / s.mem.total));
           if (p) {
             const dt = (s.ts - p.ts) / 1000;
             const sum = (x: SysSnapshot, k: 'rxBytes' | 'txBytes') => x.net.filter((n) => n.name !== 'lo').reduce((a, n) => a + n[k], 0);
@@ -87,20 +107,21 @@ export function TelemetryPanel() {
           prev.current = s;
           setSnap(s);
           setErr(null);
-        } catch (e: any) {
-          setErr(String(e.message ?? e));
+        } catch (e) {
+          if (!stop && srcKey.current === src.key) setErr(errText(e));
         }
       }
-      if (!stop) timer = window.setTimeout(tick, INTERVAL);
+      // Remote polling is a round trip over SSH: keep it gentler.
+      if (!stop) timer = window.setTimeout(tick, src.remote ? INTERVAL * 2 : INTERVAL);
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
-  }, []);
+  }, [sourceKey]);
 
   const memUsed = snap ? snap.mem.total - snap.mem.available : 0;
-  const memPct = snap ? (100 * memUsed) / snap.mem.total : 0;
+  const memPct = snap && snap.mem.total ? (100 * memUsed) / snap.mem.total : 0;
   const diskUsed = snap ? snap.disk.total - snap.disk.avail : 0;
-  const diskPct = snap ? (100 * diskUsed) / snap.disk.total : 0;
+  const diskPct = snap && snap.disk.total ? (100 * diskUsed) / snap.disk.total : 0;
   const ifaces = snap?.net.filter((n) => n.name !== 'lo' && (n.state === 'up' || n.addrs.length)) ?? [];
   const stale = snap && Date.now() - snap.ts > INTERVAL * 4;
 
@@ -115,12 +136,13 @@ export function TelemetryPanel() {
       </div>
       <div className="panel-body" style={{ overflow: 'hidden' }}>
         {err && <div className="note">Telemetry unavailable: {err}</div>}
+        {!snap && !err && <div className="note">Reading {sourceKey === 'local' ? 'this workstation' : session?.label}…</div>}
         {snap && (
           <>
             <div className="kv">
               <span className="k">Status</span>
               <span className={`v ${stale ? '' : 'good'}`}>{stale ? 'Stale' : 'Online'}</span>
-              <span className="r chip accent">Local</span>
+              <span className={`r chip ${snap.source === 'remote' ? 'warn' : 'accent'}`}>{snap.source === 'remote' ? 'Remote · SSH' : 'Local'}</span>
               <span className="k">Uptime</span>
               <span className="v">{uptime(snap.uptimeSec)}</span>
               <span />
@@ -130,7 +152,7 @@ export function TelemetryPanel() {
               <span className="k">Load</span>
               <span className="v">{snap.load.map((l) => l.toFixed(2)).join('  ')}</span>
               <span />
-              {snap.tempC !== null && (
+              {snap.tempC != null && (
                 <>
                   <span className="k">CPU temp</span>
                   <span className="v">{snap.tempC.toFixed(0)} °C</span>
@@ -141,7 +163,7 @@ export function TelemetryPanel() {
 
             <div className="metric">
               <div className="metric-head">
-                <span className="k">CPU · {snap.cpu?.cores.length ?? '?'} threads</span>
+                <span className="k" title={snap.cpuModel}>CPU · {snap.cpu?.cores.length ?? '?'} threads</span>
                 <span className="v">{snap.cpu ? `${snap.cpu.total.toFixed(0)}%` : '—'}</span>
               </div>
               <Segs pct={snap.cpu?.total ?? 0} />
@@ -178,9 +200,9 @@ export function TelemetryPanel() {
                 ))}
               </div>
             </div>
-            {session && session.kind !== 'local' && (
+            {session && session.kind === 'serial' && (
               <div className="note" style={{ marginTop: 10 }}>
-                {session.label}: remote metrics need the SSH collector (next milestone). Readings above are this workstation.
+                {session.label} is a serial console; readings above are this workstation.
               </div>
             )}
           </>

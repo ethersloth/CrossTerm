@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { backend } from '../backend';
-import { activeSession, getState, newSid, setState, useStore } from '../store';
-import { getActiveFileText, getEditorSelection } from './EditorPanel';
+import { activeSession, errText, getState, newSid, setState, useStore } from '../store';
+import { displayPath, getActiveFileText, getEditorSelection } from './EditorPanel';
 import { IconFile, IconSend, IconSpark, IconStop, IconUser } from '../ui/icons';
 
 interface Msg {
@@ -24,10 +24,10 @@ function Body({ text }: { text: string }) {
 
 const fmt = (d: Date) => d.toTimeString().slice(0, 5);
 
-export function AssistantPanel() {
+export function AssistantPanel({ embedded }: { embedded?: boolean }) {
   const providers = useStore((s) => s.providers);
   const provider = useStore((s) => s.provider);
-  const activeFile = useStore((s) => s.activeFile);
+  const activeFile = useStore((s) => s.files.find((f) => f.key === s.activeFile));
   const session = useStore((s) => activeSession(s));
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
@@ -40,7 +40,7 @@ export function AssistantPanel() {
   }, [msgs]);
 
   const prov = providers.find((p) => p.id === provider);
-  const usable = (id: string) => (id === 'claude' || id === 'codex') && providers.find((p) => p.id === id)?.available;
+  const usable = (id: string) => !!providers.find((p) => p.id === id && p.available && p.chat);
 
   const send = async () => {
     const q = text.trim();
@@ -55,7 +55,7 @@ export function AssistantPanel() {
       const open = getActiveFileText();
       if (open) {
         const body = open.text.length > 60000 ? `${open.text.slice(0, 60000)}\n[… truncated]` : open.text;
-        ctx.push(`Open file: ${open.path}${open.dirty ? ' (unsaved edits included)' : ''}\n\`\`\`\n${body}\n\`\`\``);
+        ctx.push(`Open file: ${open.path}${open.remote ? ' (on the remote device, not under the project root)' : ''}${open.dirty ? ' (unsaved edits included)' : ''}\n\`\`\`\n${body}\n\`\`\``);
       }
       if (sel) ctx.push(`Selected code from ${sel.path}:\n\`\`\`\n${sel.text.slice(0, 20000)}\n\`\`\``);
     }
@@ -84,11 +84,11 @@ export function AssistantPanel() {
     });
     try {
       await backend.aiAsk(rid, prov.id, prompt);
-    } catch (e: any) {
+    } catch (e) {
       offData();
       offDone();
       setBusy(null);
-      setMsgs((m) => m.map((x) => (x.id === rid ? { ...x, state: 'error', text: String(e.message ?? e) } : x)));
+      setMsgs((m) => m.map((x) => (x.id === rid ? { ...x, state: 'error', text: errText(e) } : x)));
     }
   };
 
@@ -99,21 +99,23 @@ export function AssistantPanel() {
   };
 
   return (
-    <div className="panel" style={{ flex: 1 }}>
-      <div className="panel-head">
-        <IconSpark width={18} height={18} style={{ color: 'var(--accent-2)' }} />
-        <span className="panel-title">AI Assistant</span>
-        <span className="spacer" />
-        <span className={`dot ${prov && usable(prov.id) ? '' : 'off'}`} />
-        <span style={{ fontSize: 13, color: prov && usable(prov.id) ? 'var(--good)' : 'var(--muted)' }}>
-          {prov && usable(prov.id) ? 'Ready' : 'Offline'}
-        </span>
-      </div>
+    <div className={embedded ? 'assistant-embed' : 'panel'} style={{ flex: 1 }}>
+      {!embedded && (
+        <div className="panel-head">
+          <IconSpark width={18} height={18} style={{ color: 'var(--accent-2)' }} />
+          <span className="panel-title">AI Assistant</span>
+          <span className="spacer" />
+          <span className={`dot ${prov && usable(prov.id) ? '' : 'off'}`} />
+          <span style={{ fontSize: 13, color: prov && usable(prov.id) ? 'var(--good)' : 'var(--muted)' }}>
+            {prov && usable(prov.id) ? 'Ready' : 'Offline'}
+          </span>
+        </div>
+      )}
       <div className="panel-body" ref={scroller}>
         <label className="ctx-select" title="What the assistant receives with your question">
           <IconFile />
           <span className="t">
-            Context: {withCtx ? `${activeFile?.split('/').pop() ?? 'no file'} · ${session?.label ?? 'no session'}` : 'question only'}
+            Context: {withCtx ? `${activeFile ? (activeFile.remote ? 'REMOTE ' : '') + displayPath(activeFile).split('/').pop() : 'no file'} · ${session?.label ?? 'no session'}` : 'question only'}
           </span>
           <input type="checkbox" checked={withCtx} onChange={(e) => setWithCtx(e.target.checked)} />
         </label>
@@ -127,7 +129,7 @@ export function AssistantPanel() {
               title={p.detail ?? 'Not installed / not configured'}
             >
               <span className="pn"><span className={`dot ${p.available ? '' : 'off'}`} />{p.name}</span>
-              <span className="pd">{p.available ? (usable(p.id) ? p.detail : `${p.detail} · completion later`) : 'not configured'}</span>
+              <span className="pd">{p.available ? p.detail : p.id === 'openai' ? p.detail : 'not installed'}</span>
             </button>
           ))}
         </div>
@@ -136,8 +138,10 @@ export function AssistantPanel() {
           {msgs.length === 0 && (
             <div className="note">
               {prov && usable(prov.id)
-                ? `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
-                : 'Pick a provider. Codex and Claude Code use your own signed-in CLI; nothing is sent until you ask.'}
+                ? prov.id === 'openai'
+                  ? `Questions go to ${prov.detail}. Only your question and the context shown above are sent; terminal output never is.`
+                  : `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
+                : 'Pick a provider. Codex, Claude Code and Copilot use your own signed-in CLI; an OpenAI-compatible endpoint is set in Settings. Nothing is sent until you ask.'}
             </div>
           )}
           {msgs.map((m) => (

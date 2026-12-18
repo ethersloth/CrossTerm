@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import * as monaco from 'monaco-editor/editor/editor.api';
 import 'monaco-editor/basic-languages/monaco.contribution';
+// editor.api ships without editor features (find, folding, inline suggestions…).
+import 'monaco-editor/features/register.all';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
-import { backend } from '../backend';
-import { getState, notify, openSession, setState, useStore, type Theme } from '../store';
+import { backend, blankProfile } from '../backend';
+import { errText, getState, notify, openSession, setState, useStore, type OpenFile, type Theme } from '../store';
+import { chooseProjectFolder } from './Sidebar';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -61,14 +64,19 @@ export function getEditorSelection(): { path: string; text: string } | null {
   const sel = editor.getSelection();
   const model = editor.getModel();
   if (!sel || !model || sel.isEmpty()) return null;
-  return { path: s.activeFile, text: model.getValueInRange(sel) };
+  return { path: displayPath(s.files.find((f) => f.key === s.activeFile)), text: model.getValueInRange(sel) };
 }
 
-export function getActiveFileText(): { path: string; text: string; dirty: boolean } | null {
+export function displayPath(f?: OpenFile | null) {
+  if (!f) return '';
+  return f.remote ? `${f.remote.label}:${f.path}` : f.path;
+}
+
+export function getActiveFileText(): { path: string; text: string; dirty: boolean; remote: boolean } | null {
   const s = getState();
-  const f = s.files.find((x) => x.path === s.activeFile);
-  const model = f && models.get(f.path);
-  return f && model ? { path: f.path, text: model.getValue(), dirty: f.dirty } : null;
+  const f = s.files.find((x) => x.key === s.activeFile);
+  const model = f && models.get(f.key);
+  return f && model ? { path: displayPath(f), text: model.getValue(), dirty: f.dirty, remote: !!f.remote } : null;
 }
 
 function languageFor(path: string) {
@@ -79,54 +87,148 @@ function languageFor(path: string) {
   return hit?.id ?? 'plaintext';
 }
 
+function addModel(file: OpenFile, content: string, uri: monaco.Uri) {
+  const model = monaco.editor.createModel(content, languageFor(file.path), uri);
+  model.onDidChangeContent(() => {
+    setState((st) => ({ files: st.files.map((f) => (f.key === file.key && !f.dirty ? { ...f, dirty: true } : f)) }));
+  });
+  models.set(file.key, model);
+  setState((st) => ({ files: [...st.files, file], activeFile: file.key }));
+}
+
 export async function openFile(path: string) {
-  const s = getState();
-  if (s.files.some((f) => f.path === path)) {
+  if (getState().files.some((f) => f.key === path)) {
     setState({ activeFile: path });
     return;
   }
-  const { content, mtimeMs } = await backend.readFile(path);
-  const model = monaco.editor.createModel(content, languageFor(path), monaco.Uri.parse(`ct-local:///${path}`));
-  model.onDidChangeContent(() => {
-    setState((st) => ({ files: st.files.map((f) => (f.path === path ? { ...f, dirty: true } : f)) }));
-  });
-  models.set(path, model);
-  setState((st) => ({ files: [...st.files, { path, mtimeMs, dirty: false }], activeFile: path }));
+  const { content, mtimeMs, readOnly } = await backend.readFile(path);
+  addModel({ key: path, path, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-local:///${encodeURI(path)}`));
+}
+
+export async function openRemoteFile(target: string, label: string, path: string) {
+  const key = `${target}::${path}`;
+  if (getState().files.some((f) => f.key === key)) {
+    setState({ activeFile: key });
+    return;
+  }
+  const { content, mtimeMs, readOnly } = await backend.remoteRead(target, path);
+  const host = target.replace(/[^A-Za-z0-9-]/g, '-');
+  addModel({ key, path, remote: { target, label }, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-remote://${host}${encodeURI(path)}`));
+  if (readOnly) notify(`${label}:${path} is read-only for this login; it opened in view mode.`, 'info');
 }
 
 let pendingClose: string | null = null;
-export function closeFile(path: string) {
-  const f = getState().files.find((x) => x.path === path);
-  if (f?.dirty && pendingClose !== path) {
-    pendingClose = path;
-    notify(`${path} has unsaved changes. Save with Ctrl+S, or close the tab again to discard them.`, 'info');
+export function closeFile(key: string) {
+  const f = getState().files.find((x) => x.key === key);
+  if (f?.dirty && pendingClose !== key) {
+    pendingClose = key;
+    notify(`${displayPath(f)} has unsaved changes. Save with Ctrl+S, or close the tab again to discard them.`, 'info');
     return;
   }
   pendingClose = null;
-  models.get(path)?.dispose();
-  models.delete(path);
+  models.get(key)?.dispose();
+  models.delete(key);
   setState((st) => {
-    const files = st.files.filter((x) => x.path !== path);
-    return { files, activeFile: st.activeFile === path ? (files.at(-1)?.path ?? null) : st.activeFile };
+    const files = st.files.filter((x) => x.key !== key);
+    return { files, activeFile: st.activeFile === key ? (files.at(-1)?.key ?? null) : st.activeFile };
   });
 }
 
 async function saveActive() {
   const s = getState();
-  const f = s.files.find((x) => x.path === s.activeFile);
-  const model = f && models.get(f.path);
+  const f = s.files.find((x) => x.key === s.activeFile);
+  const model = f && models.get(f.key);
   if (!f || !model) return;
-  try {
-    const { mtimeMs } = await backend.writeFile(f.path, model.getValue(), f.mtimeMs);
-    setState((st) => ({ files: st.files.map((x) => (x.path === f.path ? { ...x, mtimeMs, dirty: false } : x)) }));
-    notify(`Saved ${f.path}`, 'info');
-  } catch (e: any) {
-    notify(`Not saved: ${e?.message ?? e}`);
+  if (f.readOnly) {
+    notify(`${displayPath(f)} is read-only.`);
+    return;
   }
+  try {
+    const { mtimeMs } = f.remote
+      ? await backend.remoteWrite(f.remote.target, f.path, model.getValue(), f.mtimeMs)
+      : await backend.writeFile(f.path, model.getValue(), f.mtimeMs);
+    setState((st) => ({ files: st.files.map((x) => (x.key === f.key ? { ...x, mtimeMs, dirty: false } : x)) }));
+    notify(`Saved ${displayPath(f)}${f.remote ? ' on the device' : ''}`, 'info');
+  } catch (e) {
+    notify(`Not saved: ${errText(e)}`);
+  }
+}
+
+// ---------- inline AI completion ----------
+
+// Never send likely-secret files to a completion provider.
+const SENSITIVE = /(^|\/)(\.env(\..*)?|id_[a-z0-9_]+|.*\.(pem|key|p12|pfx|kdbx)|credentials(\.json)?|\.netrc|shadow|known_hosts|authorized_keys)$/i;
+
+let completionState: 'idle' | 'asking' | 'error' = 'idle';
+let completionError = '';
+const completionSubs = new Set<() => void>();
+function setCompletion(st: typeof completionState, err = '') {
+  completionState = st;
+  completionError = err;
+  completionSubs.forEach((f) => f());
+}
+
+monaco.languages.registerInlineCompletionsProvider('*', {
+  async provideInlineCompletions(model, position, context, token) {
+    const s = getState();
+    const cfg = s.settings?.completion;
+    const f = s.files.find((x) => models.get(x.key) === model);
+    if (!cfg || cfg.provider === 'off' || !f || SENSITIVE.test(f.path)) return { items: [] };
+    const explicit = context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
+    // CLI providers are slow: only on request (Alt+\). HTTP endpoints can be automatic.
+    if (!explicit && (cfg.provider !== 'openai' || !cfg.auto)) return { items: [] };
+    if (!explicit) {
+      await new Promise((r) => setTimeout(r, 650));
+      if (token.isCancellationRequested) return { items: [] };
+    }
+    const full = model.getValue();
+    const offset = model.getOffsetAt(position);
+    setCompletion('asking');
+    try {
+      const text = await backend.aiComplete(full.slice(0, offset), full.slice(offset), model.getLanguageId(), displayPath(f));
+      setCompletion('idle');
+      if (token.isCancellationRequested || !text.trim()) return { items: [] };
+      // Models often repeat the partial word before the cursor: let the
+      // suggestion replace it instead of doubling it ("re" + "return …").
+      const word = model.getWordUntilPosition(position);
+      const start = word.word && text.startsWith(word.word) ? word.startColumn : position.column;
+      return {
+        items: [{ insertText: text, range: new monaco.Range(position.lineNumber, start, position.lineNumber, position.column) }],
+        suppressSuggestions: true,
+      };
+    } catch (e) {
+      setCompletion('error', errText(e));
+      return { items: [] };
+    }
+  },
+  disposeInlineCompletions() {},
+} as monaco.languages.InlineCompletionsProvider);
+
+function CompletionStatus() {
+  const settings = useStore((s) => s.settings);
+  const [, force] = useState(0);
+  useEffect(() => {
+    const f = () => force((n) => n + 1);
+    completionSubs.add(f);
+    return () => {
+      completionSubs.delete(f);
+    };
+  }, []);
+  const c = settings?.completion;
+  if (!c || c.provider === 'off')
+    return <a onClick={() => setState({ dialog: { kind: 'settings' } })}>Inline completion off · Settings</a>;
+  const name = c.provider === 'openai' ? `${c.model || 'model?'} @ ${c.baseUrl.replace(/^https?:\/\//, '').split('/')[0]}` : c.provider === 'claude' ? 'Claude Code' : 'Codex';
+  return (
+    <span title={completionError}>
+      {completionState === 'asking' ? 'Thinking… ' : completionState === 'error' ? `Completion failed: ${completionError.slice(0, 80)} · ` : ''}
+      {name} · {c.provider === 'openai' && c.auto ? 'as you type' : <><span className="key">Alt</span>+<span className="key">{'\\'}</span> to ask</>}
+    </span>
+  );
 }
 
 function Launcher() {
   const info = useStore((s) => s.info);
+  const profiles = useStore((s) => s.profiles);
   return (
     <div className="launcher">
       <div className="launcher-inner">
@@ -135,22 +237,28 @@ function Launcher() {
         </h1>
         <p>Open a session or a file to start. Nothing connects or runs until you choose it.</p>
         <div className="quick">
-          <button onClick={() => openSession('local', '', 'Local')}>
+          <button onClick={() => openSession('local', '')}>
             <IconTerminal />
             <div><strong>Local shell</strong><span>Open a terminal on this workstation</span></div>
           </button>
-          <button onClick={() => document.querySelector<HTMLInputElement>('.conn-search')?.focus()}>
+          <button onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}>
             <IconNetwork />
-            <div><strong>SSH connection</strong><span>Hosts from your ~/.ssh/config, host keys checked by OpenSSH</span></div>
+            <div><strong>SSH connection</strong><span>System OpenSSH: your keys, agent and known_hosts</span></div>
           </button>
-          <button onClick={() => document.querySelector<HTMLElement>('.tree-row')?.click()}>
-            <IconFolder />
-            <div><strong>Project files</strong><span>Browse and edit {info?.projectName ?? 'the project'}</span></div>
-          </button>
-          <button disabled title="Serial sessions are the next milestone">
+          <button onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('serial') } })}>
             <IconSerial />
-            <div><strong>Serial console</strong><span>USB / RS-232 adapters (next milestone)</span></div>
+            <div><strong>Serial console</strong><span>USB / RS-232 adapters, text or hex</span></div>
           </button>
+          <button onClick={chooseProjectFolder}>
+            <IconFolder />
+            <div><strong>Open folder</strong><span>Browse and edit {info?.projectName ?? 'a project'}</span></div>
+          </button>
+          {profiles.length === 0 && (
+            <button onClick={() => setState({ dialog: { kind: 'import' } })}>
+              <IconFile />
+              <div><strong>Import profiles</strong><span>Bring connections over from CrossTerm 0.x</span></div>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -161,8 +269,6 @@ export function EditorPanel() {
   const files = useStore((s) => s.files);
   const activeFile = useStore((s) => s.activeFile);
   const theme = useStore((s) => s.theme);
-  const providers = useStore((s) => s.providers);
-  const provider = useStore((s) => s.provider);
   const host = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
 
@@ -180,36 +286,39 @@ export function EditorPanel() {
       renderLineHighlight: 'all',
       smoothScrolling: true,
       padding: { top: 8 },
-      inlineSuggest: { enabled: true },
+      inlineSuggest: { enabled: true, suppressSuggestions: true },
+      // Word-list popups would steal Tab from the AI ghost text; language suggestions stay.
+      wordBasedSuggestions: 'off',
       fontLigatures: false,
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveActive());
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.Backslash, () => editor?.trigger('keyboard', 'editor.action.inlineSuggest.trigger', {}));
     editor.onDidChangeCursorPosition((e) => setState({ cursor: { line: e.position.lineNumber, col: e.position.column } }));
     setReady(true);
     return () => editor?.dispose();
   }, []);
 
+  const active = files.find((f) => f.key === activeFile);
   useEffect(() => {
     if (!editor) return;
     const model = activeFile ? models.get(activeFile) ?? null : null;
     editor.setModel(model);
+    editor.updateOptions({ readOnly: !!active?.readOnly });
     setState({ language: model?.getLanguageId() ?? null });
-  }, [activeFile, ready]);
+  }, [activeFile, ready, active?.readOnly]);
 
   useEffect(() => monaco.editor.setTheme(`ct-${theme}`), [theme]);
-
-  const active = files.find((f) => f.path === activeFile);
-  const prov = providers.find((p) => p.id === provider);
 
   return (
     <div className="panel" style={{ flex: 1 }}>
       {files.length > 0 && (
         <div className="tabs">
           {files.map((f) => (
-            <div key={f.path} className={`tab ${f.path === activeFile ? 'active' : ''}`} onClick={() => setState({ activeFile: f.path })} title={f.path}>
+            <div key={f.key} className={`tab ${f.key === activeFile ? 'active' : ''} ${f.remote ? 'remote' : ''}`} onClick={() => setState({ activeFile: f.key })} title={displayPath(f)}>
+              {f.remote && <span className="chip warn">{f.remote.label}</span>}
               <span>{f.path.split('/').pop()}</span>
               {f.dirty && <span className="dirty">●</span>}
-              <span className="close" onClick={(e) => { e.stopPropagation(); closeFile(f.path); }}>✕</span>
+              <span className="close" onClick={(e) => { e.stopPropagation(); closeFile(f.key); }}>✕</span>
             </div>
           ))}
         </div>
@@ -217,8 +326,9 @@ export function EditorPanel() {
       {active && (
         <div className="crumbs">
           <IconFile width={13} height={13} />
-          <span className="path">{active.path.split('/').join('  /  ')}</span>
-          <span className="chip accent">Local</span>
+          <span className="path">{active.path.split('/').filter(Boolean).join('  /  ')}</span>
+          {active.readOnly && <span className="chip">READ-ONLY</span>}
+          {active.remote ? <span className="chip warn">REMOTE · {active.remote.label}</span> : <span className="chip accent">Local</span>}
         </div>
       )}
       <div className="editor-host" ref={host} style={{ display: active ? 'block' : 'none' }} />
@@ -228,7 +338,7 @@ export function EditorPanel() {
           <span style={{ color: 'var(--accent-2)' }}>✦ INLINE AI</span>
           <span className="key">Tab</span> accept <span className="key">Esc</span> dismiss
           <span className="spacer" />
-          <span>{prov ? `Completion: not wired yet · chat via ${prov.name}` : 'No AI provider selected'}</span>
+          <CompletionStatus />
         </div>
       )}
     </div>

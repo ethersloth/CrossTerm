@@ -1,9 +1,8 @@
-// Typed boundary between the UI and whatever owns real I/O.
-// - Tauri build: Rust commands (src-tauri) via invoke/events.
-// - Browser preview: the dev bridge (dev-bridge/plugin.mjs) over a token-gated WebSocket.
-// The UI never builds shell command strings; it names a session kind and target.
-
-export type SessionKind = 'local' | 'ssh' | 'serial';
+// Typed boundary to the Rust backend (src-tauri). The UI never builds shell
+// command strings: it names a session kind and a target (profile id / alias),
+// and the backend validates both.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 export interface InitInfo {
   hostname: string;
@@ -12,6 +11,7 @@ export interface InitInfo {
   arch: string;
   projectRoot: string;
   projectName: string;
+  dataDir: string;
 }
 
 export interface SshHost {
@@ -19,17 +19,82 @@ export interface SshHost {
   hostName: string;
   user: string;
 }
-
+export interface SerialPortInfo {
+  path: string;
+  description: string;
+}
 export interface ConnectionInventory {
   ssh: SshHost[];
-  serial: string[];
+  serial: SerialPortInfo[];
   shell: string;
+}
+
+export type ProfileKind = 'local' | 'ssh' | 'serial';
+export interface SavedCommand {
+  name: string;
+  command: string;
+}
+export interface Profile {
+  id: string;
+  name: string;
+  kind: ProfileKind;
+  folder: string;
+  color: string;
+  pinned: boolean;
+  ssh: { host: string; port: number; user: string; identityFile: string; jumpHost: string };
+  serial: {
+    port: string;
+    baud: number;
+    dataBits: number;
+    parity: 'none' | 'even' | 'odd';
+    stopBits: number;
+    flow: 'none' | 'rtscts' | 'xonxoff';
+    lineEnding: 'cr' | 'lf' | 'crlf';
+    localEcho: boolean;
+  };
+  local: { shell: string; cwd: string };
+  savedCommands: SavedCommand[];
+  logEnabled: boolean;
+  notes: string;
+}
+
+export function blankProfile(kind: ProfileKind = 'ssh'): Profile {
+  return {
+    id: '',
+    name: '',
+    kind,
+    folder: '',
+    color: '',
+    pinned: false,
+    ssh: { host: '', port: 22, user: '', identityFile: '', jumpHost: '' },
+    serial: { port: '', baud: 115200, dataBits: 8, parity: 'none', stopBits: 1, flow: 'none', lineEnding: 'cr', localEcho: false },
+    local: { shell: '', cwd: '' },
+    savedCommands: [],
+    logEnabled: false,
+    notes: '',
+  };
+}
+
+export interface ImportReport {
+  source: string | null;
+  added: string[];
+  skipped: string[];
+  dryRun: boolean;
 }
 
 export interface FsEntry {
   name: string;
   path: string;
   dir: boolean;
+}
+export interface FileData {
+  content: string;
+  mtimeMs: number;
+  readOnly: boolean;
+}
+export interface RemoteListing {
+  dir: string;
+  entries: FsEntry[];
 }
 
 export interface NetIface {
@@ -39,9 +104,9 @@ export interface NetIface {
   state: string;
   addrs: string[];
 }
-
 export interface SysSnapshot {
   ts: number;
+  source: 'local' | 'remote';
   hostname: string;
   kernel: string;
   arch: string;
@@ -65,162 +130,122 @@ export interface AiProvider {
   name: string;
   detail: string | null;
   available: boolean;
+  chat: boolean;
+  completion: boolean;
 }
 
-export interface Backend {
-  readonly mode: 'tauri' | 'bridge';
-  init(): Promise<InitInfo>;
-  connections(): Promise<ConnectionInventory>;
-  readDir(dir: string): Promise<FsEntry[]>;
-  readFile(file: string): Promise<{ content: string; mtimeMs: number }>;
-  writeFile(file: string, content: string, expectMtimeMs: number): Promise<{ mtimeMs: number }>;
-  sys(): Promise<SysSnapshot>;
-  git(): Promise<GitInfo | null>;
-  aiProviders(): Promise<AiProvider[]>;
-  spawn(sid: string, kind: SessionKind, target: string, cols: number, rows: number): Promise<void>;
-  write(sid: string, data: string): Promise<void>;
-  resize(sid: string, cols: number, rows: number): Promise<void>;
-  kill(sid: string): Promise<void>;
-  onPtyData(sid: string, cb: (data: string) => void): () => void;
-  onPtyExit(sid: string, cb: (code: number) => void): () => void;
-  aiAsk(rid: string, provider: string, prompt: string): Promise<void>;
-  aiCancel(rid: string): Promise<void>;
-  onAiData(rid: string, cb: (chunk: string) => void): () => void;
-  onAiDone(rid: string, cb: (r: { code: number | null; error: string | null }) => void): () => void;
+export interface Settings {
+  projectRoot: string | null;
+  completion: { provider: 'off' | 'openai' | 'claude' | 'codex'; baseUrl: string; model: string; auto: boolean };
+  chatModel: string;
+  downloadDir: string | null;
+  logDir: string | null;
+  musicDir: string | null;
 }
 
-type Listener = (payload: any) => void;
-
-class BridgeBackend implements Backend {
-  readonly mode = 'bridge' as const;
-  private ws: WebSocket;
-  private ready: Promise<void>;
-  private seq = 0;
-  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-  private listeners = new Map<string, Set<Listener>>();
-
-  constructor(token: string) {
-    const url = `ws://${location.host}/__crossterm?token=${encodeURIComponent(token)}`;
-    this.ws = new WebSocket(url);
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', () => resolve(), { once: true });
-      this.ws.addEventListener('error', () => reject(new Error('dev bridge unavailable')), { once: true });
-    });
-    this.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.id !== undefined) {
-        const p = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) p?.reject(new Error(msg.error));
-        else p?.resolve(msg.result);
-      } else if (msg.event) {
-        this.listeners.get(`${msg.event}:${msg.sid}`)?.forEach((l) => l(msg));
-      }
-    });
-  }
-
-  private async call<T>(method: string, params?: object): Promise<T> {
-    await this.ready;
-    const id = ++this.seq;
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  private on(key: string, l: Listener) {
-    if (!this.listeners.has(key)) this.listeners.set(key, new Set());
-    this.listeners.get(key)!.add(l);
-    return () => this.listeners.get(key)?.delete(l);
-  }
-
-  init = () => this.call<InitInfo>('init');
-  connections = () => this.call<ConnectionInventory>('connections');
-  readDir = (dir: string) => this.call<FsEntry[]>('readDir', { dir });
-  readFile = (file: string) => this.call<{ content: string; mtimeMs: number }>('readFile', { file });
-  writeFile = (file: string, content: string, expectMtimeMs: number) =>
-    this.call<{ mtimeMs: number }>('writeFile', { file, content, expectMtimeMs });
-  sys = () => this.call<SysSnapshot>('sys');
-  git = () => this.call<GitInfo | null>('git');
-  aiProviders = () => this.call<AiProvider[]>('aiProviders');
-  spawn = async (sid: string, kind: SessionKind, target: string, cols: number, rows: number) => {
-    await this.call('spawn', { sid, kind, target, cols, rows });
-  };
-  write = async (sid: string, data: string) => {
-    await this.call('write', { sid, data });
-  };
-  resize = async (sid: string, cols: number, rows: number) => {
-    await this.call('resize', { sid, cols, rows });
-  };
-  kill = async (sid: string) => {
-    await this.call('kill', { sid });
-  };
-  onPtyData = (sid: string, cb: (d: string) => void) => this.on(`pty.data:${sid}`, (m) => cb(m.data));
-  onPtyExit = (sid: string, cb: (c: number) => void) => this.on(`pty.exit:${sid}`, (m) => cb(m.exitCode));
-  aiAsk = async (rid: string, provider: string, prompt: string) => {
-    await this.call('aiAsk', { rid, provider, prompt });
-  };
-  aiCancel = async (rid: string) => {
-    await this.call('aiCancel', { rid });
-  };
-  onAiData = (rid: string, cb: (c: string) => void) => this.on(`ai.data:${rid}`, (m) => cb(m.data));
-  onAiDone = (rid: string, cb: (r: { code: number | null; error: string | null }) => void) =>
-    this.on(`ai.done:${rid}`, (m) => cb({ code: m.code, error: m.error }));
+export interface Opened {
+  label: string;
+  binary: boolean;
+  logging: string | null;
 }
 
-class TauriBackend implements Backend {
-  readonly mode = 'tauri' as const;
-  private core = import('@tauri-apps/api/core');
-  private event = import('@tauri-apps/api/event');
+export interface XferEvent {
+  state: 'receiving' | 'sending' | 'upload-request' | 'done' | 'failed';
+  detail: string;
+}
 
-  private async call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-    return (await this.core).invoke<T>(cmd, args);
-  }
-  private listen(name: string, cb: (p: any) => void) {
-    let un: (() => void) | null = null;
-    let cancelled = false;
-    this.event.then((e) =>
-      e.listen(name, (ev) => cb(ev.payload)).then((u) => {
-        if (cancelled) u();
-        else un = u;
-      }),
-    );
-    return () => {
-      cancelled = true;
-      un?.();
-    };
-  }
+export interface MediaPlayer {
+  bus: string;
+  name: string;
+  status: string;
+  title: string;
+  artist: string;
+  album: string;
+  artUrl: string;
+  lengthUs: number;
+  positionUs: number;
+}
+export interface Track {
+  path: string;
+  name: string;
+  folder: string;
+}
 
-  init = async () => {
-    await this.call<void>('ct_reset');
-    return this.call<InitInfo>('ct_init');
+/** `local` = default shell, `profile` = saved profile id, `alias` = ~/.ssh/config host. */
+export type OpenKind = 'local' | 'profile' | 'alias';
+
+function sub<T>(event: string, cb: (payload: T) => void): () => void {
+  let un: (() => void) | null = null;
+  let cancelled = false;
+  listen<T>(event, (e) => cb(e.payload)).then((u) => {
+    if (cancelled) u();
+    else un = u;
+  });
+  return () => {
+    cancelled = true;
+    un?.();
   };
-  connections = () => this.call<ConnectionInventory>('ct_connections');
-  readDir = (dir: string) => this.call<FsEntry[]>('ct_read_dir', { dir });
-  readFile = (file: string) => this.call<{ content: string; mtimeMs: number }>('ct_read_file', { file });
-  writeFile = (file: string, content: string, expectMtimeMs: number) =>
-    this.call<{ mtimeMs: number }>('ct_write_file', { file, content, expectMtimeMs });
-  sys = () => this.call<SysSnapshot>('ct_sys');
-  git = () => this.call<GitInfo | null>('ct_git');
-  aiProviders = () => this.call<AiProvider[]>('ct_ai_providers');
-  spawn = (sid: string, kind: SessionKind, target: string, cols: number, rows: number) =>
-    this.call<void>('ct_pty_spawn', { sid, kind, target, cols, rows });
-  write = (sid: string, data: string) => this.call<void>('ct_pty_write', { sid, data });
-  resize = (sid: string, cols: number, rows: number) => this.call<void>('ct_pty_resize', { sid, cols, rows });
-  kill = (sid: string) => this.call<void>('ct_pty_kill', { sid });
-  onPtyData = (sid: string, cb: (d: string) => void) => this.listen(`pty-data-${sid}`, cb);
-  onPtyExit = (sid: string, cb: (c: number) => void) => this.listen(`pty-exit-${sid}`, cb);
-  aiAsk = (rid: string, provider: string, prompt: string) => this.call<void>('ct_ai_ask', { rid, provider, prompt });
-  aiCancel = (rid: string) => this.call<void>('ct_ai_cancel', { rid });
-  onAiData = (rid: string, cb: (c: string) => void) => this.listen(`ai-data-${rid}`, cb);
-  onAiDone = (rid: string, cb: (r: { code: number | null; error: string | null }) => void) => this.listen(`ai-done-${rid}`, cb);
 }
 
-function create(): Backend {
-  if ((window as any).__TAURI_INTERNALS__) return new TauriBackend();
-  const token = document.querySelector<HTMLMetaElement>('meta[name="ct-bridge-token"]')?.content;
-  if (!token) throw new Error('No backend: run inside Tauri or via `npm run dev`.');
-  return new BridgeBackend(token);
-}
+export const backend = {
+  reset: () => invoke<void>('ct_reset'),
+  init: () => invoke<InitInfo>('ct_init'),
+  connections: () => invoke<ConnectionInventory>('ct_connections'),
 
-export const backend: Backend = create();
+  profiles: () => invoke<Profile[]>('ct_profiles_list'),
+  saveProfile: (profile: Profile) => invoke<Profile>('ct_profile_save', { profile }),
+  deleteProfile: (id: string) => invoke<void>('ct_profile_delete', { id }),
+  legacyImport: (dryRun: boolean, path?: string) => invoke<ImportReport>('ct_legacy_import', { dryRun, path: path ?? null }),
+
+  settings: () => invoke<Settings>('ct_settings_get'),
+  saveSettings: (settings: Settings) => invoke<Settings>('ct_settings_set', { settings }),
+  setProjectRoot: (dir: string) => invoke<string>('ct_set_project_root', { dir }),
+
+  readDir: (dir: string) => invoke<FsEntry[]>('ct_read_dir', { dir }),
+  readFile: (file: string) => invoke<FileData>('ct_read_file', { file }),
+  writeFile: (file: string, content: string, expectMtimeMs: number) =>
+    invoke<{ mtimeMs: number }>('ct_write_file', { file, content, expectMtimeMs }),
+  remoteList: (target: string, dir: string) => invoke<RemoteListing>('ct_remote_list', { target, dir }),
+  remoteRead: (target: string, file: string) => invoke<FileData>('ct_remote_read', { target, file }),
+  remoteWrite: (target: string, file: string, content: string, expectMtimeMs: number) =>
+    invoke<{ mtimeMs: number }>('ct_remote_write', { target, file, content, expectMtimeMs }),
+  git: () => invoke<GitInfo | null>('ct_git'),
+
+  sys: () => invoke<SysSnapshot>('ct_sys'),
+  remoteSys: (target: string) => invoke<SysSnapshot>('ct_remote_sys', { target }),
+
+  open: (sid: string, kind: OpenKind, target: string, cols: number, rows: number) =>
+    invoke<Opened>('ct_session_open', { req: { sid, kind, target, cols, rows } }),
+  write: (sid: string, data: string) => invoke<void>('ct_session_write', { sid, data }),
+  writeBytes: (sid: string, bytes: Uint8Array) => {
+    let bin = '';
+    bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    return invoke<void>('ct_session_write_bytes', { sid, b64: btoa(bin) });
+  },
+  resize: (sid: string, cols: number, rows: number) => invoke<void>('ct_session_resize', { sid, cols, rows }),
+  close: (sid: string) => invoke<void>('ct_session_close', { sid }),
+  serialSignal: (sid: string, signal: 'dtr' | 'rts' | 'break', on: boolean) =>
+    invoke<void>('ct_serial_signal', { sid, signal, on }),
+  zmodemSend: (sid: string, files: string[]) => invoke<void>('ct_zmodem_send', { sid, files }),
+  zmodemCancel: (sid: string) => invoke<void>('ct_zmodem_cancel', { sid }),
+  onData: (sid: string, cb: (d: string) => void) => sub<string>(`pty-data-${sid}`, cb),
+  onBinary: (sid: string, cb: (b64: string) => void) => sub<string>(`serial-data-${sid}`, cb),
+  onExit: (sid: string, cb: (code: number) => void) => sub<number>(`pty-exit-${sid}`, cb),
+  onXfer: (sid: string, cb: (e: XferEvent) => void) => sub<XferEvent>(`xfer-${sid}`, cb),
+
+  aiProviders: () => invoke<AiProvider[]>('ct_ai_providers'),
+  aiAsk: (rid: string, provider: string, prompt: string) => invoke<void>('ct_ai_ask', { rid, provider, prompt }),
+  aiCancel: (rid: string) => invoke<void>('ct_ai_cancel', { rid }),
+  aiComplete: (prefix: string, suffix: string, language: string, path: string) =>
+    invoke<string>('ct_ai_complete', { prefix, suffix, language, path }),
+  aiSetKey: (key: string) => invoke<boolean>('ct_ai_set_key', { key }),
+  onAiData: (rid: string, cb: (c: string) => void) => sub<string>(`ai-data-${rid}`, cb),
+  onAiDone: (rid: string, cb: (r: { code: number | null; error: string | null }) => void) =>
+    sub<{ code: number | null; error: string | null }>(`ai-done-${rid}`, cb),
+
+  mediaPlayers: () => invoke<MediaPlayer[]>('ct_media_players'),
+  mediaControl: (bus: string, action: string) => invoke<void>('ct_media_control', { bus, action }),
+  mediaScan: (dir?: string) => invoke<Track[]>('ct_media_scan', { dir: dir ?? null }),
+};
+
+export type Backend = typeof backend;

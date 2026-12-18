@@ -1,56 +1,74 @@
-# CrossTerm 2.0 — Tauri spike
+# CrossTerm 2.0 (Tauri)
 
-Visual and architectural spike for CrossTerm 2.0 on Tauri 2 + React/TypeScript,
-xterm.js and Monaco. The legacy Qt app in the repository root is untouched.
+CrossTerm 2.0 on Tauri 2 + React/TypeScript, xterm.js and Monaco, with a Rust
+backend. The legacy Qt app in the repository root is untouched.
 
-## Run the native app (Linux)
+## Build and run (Linux)
 
-Needs Rust (rustup) and `webkit2gtk4.1-devel libsoup3-devel librsvg2-devel`.
-
-```sh
-cd app
-npm install
-npm run tauri dev  # starts Vite and the native window; Rust backend in src-tauri/
-```
-
-`src-tauri/src/lib.rs` owns every PTY, file access and child process; the
-webview only calls typed `ct_*` commands. Status bar shows `native` or
-`preview bridge` so it is always clear which backend is answering.
-
-## Run the browser preview
+Needs Rust (rustup), Node 20+, `webkit2gtk4.1-devel libsoup3-devel librsvg2-devel`,
+and at run time `openssh-clients`; `lrzsz` for ZModem.
 
 ```sh
 cd app
 npm install
-npm run dev        # http://127.0.0.1:5173
+npm run tauri dev     # Vite + native window, hot reload
+npx tauri build       # AppImage, .deb and .rpm in src-tauri/target/release/bundle/
 ```
 
-The preview uses `dev-bridge/plugin.mjs`, a dev-server-only bridge that gives the
-page a real local PTY, real project files (the repository root, or
-`CROSSTERM_PROJECT=/path`), real local telemetry from /proc, and the assistant.
-The bridge accepts only same-origin WebSocket connections carrying a per-run
-token, and binds to 127.0.0.1.
+The webview only calls typed `ct_*` commands; every PTY, serial port, file,
+network request and child process lives in `src-tauri/src/`:
 
-## What is real in the spike
+| Module        | Owns |
+|---------------|------|
+| `sessions.rs` | local PTY, SSH (system OpenSSH in a PTY), serial ports, logging, ZModem |
+| `profiles.rs` | saved connections, `~/.ssh/config` hosts, serial port list, legacy import |
+| `files.rs`    | project tree, local editing, remote list/read/write over SSH, git |
+| `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
+| `ai.rs`       | Codex / Claude Code / Copilot CLIs and OpenAI-compatible endpoints |
+| `media.rs`    | MPRIS players over D-Bus, local music folder scan |
+| `settings.rs` | `settings.json` in the config dir; API key in the OS keyring |
 
-- Local shell in xterm.js (node-pty in the preview; Rust `portable-pty` in Tauri).
-- SSH sessions for hosts in `~/.ssh/config`, using the system OpenSSH binary, so
-  host-key checks stay with OpenSSH.
-- Project explorer and Monaco editor on local files: open, edit, Ctrl+S with an
-  atomic write and a changed-on-disk check.
-- Device metrics: CPU, memory, rootfs, network rate, load, uptime and temperature
-  from /proc, /sys and statfs. Remote metrics are not collected yet.
-- AI assistant: drives the user's own `claude` (tools limited to Read/Grep/Glob)
-  or `codex exec --sandbox read-only`. Context (target, file, selection) is shown
-  and sent only when the context box is ticked. Terminal output is never sent.
-- Splash: each line is a real startup step; nothing pads the duration.
+## Features
+
+- **Connections**: saved profiles (SSH, serial, local shell) with folders, pins,
+  colours, notes and per-profile saved commands; `~/.ssh/config` hosts and
+  detected serial ports appear without a profile.
+- **SSH**: the system `ssh` binary, so keys, agent, `known_hosts` and host-key
+  checks stay with OpenSSH. Port, user, identity file and jump host per profile.
+  A ControlMaster socket (`$XDG_RUNTIME_DIR/ct2-ssh`, mode 0700) lets file and
+  telemetry requests reuse the authenticated terminal connection; nothing
+  connects on its own.
+- **Serial**: baud, data bits, parity, stop bits, flow control, Enter (CR, LF,
+  CRLF), local echo. The Serial Diagnostics workspace has a timestamped ASCII/HEX
+  monitor, a text or hex send bar with history, DTR/RTS/Break, RX/TX rates and an
+  event log.
+- **Command Center**: a 2×2 grid; each cell picks an open session or connects one.
+- **Saved commands**: *Insert* types the command without Enter; *Run* needs a
+  second click naming the target.
+- **Project and remote files**: Open Folder, Monaco editing with Ctrl+S (atomic
+  write, refuses when the file changed on disk). The Remote tab browses and edits
+  files on the active SSH session with the same changed-on-device check.
+- **Device metrics** follow the active SSH session (one `ssh` command per poll)
+  or show the workstation; every reading is labelled with its source.
+- **AI assistant**: Codex (`exec --sandbox read-only`), Claude Code (Read/Grep/Glob
+  tools only), Copilot CLI (shell and write tools denied), or an
+  OpenAI-compatible endpoint (http only for local/private hosts). The context box
+  shows exactly what is sent; terminal output is never sent.
+- **Inline completion** in the editor: an OpenAI-compatible endpoint as you type
+  (opt-in), or any provider on Alt+\. Tab accepts, Esc dismisses. Files such as
+  `.env`, keys and `known_hosts` never get completions.
+- **Media**: play/pause/next for desktop players over MPRIS (Spotify, browsers,
+  …) and a local music player with a spectrum visualiser.
+- **Session logging** per profile to the log folder (files are mode 0600).
+- **ZModem**: `sz` on the remote saves into the download folder; `rz` on the
+  remote asks which files to send. A stalled transfer ends after 15 s of silence.
+- **Legacy import** from CrossTerm 1 `profiles.json` (read-only; a dry run comes
+  first). Passwords are never imported: use keys or the SSH agent.
+
+`CT2_XFER_TRACE=/some/dir` writes the raw ZModem byte streams there for debugging.
 
 ## Not yet
 
-- Windows build: telemetry readers are Linux-only (/proc); PTY/editor are portable.
-- Serial sessions, saved profiles/legacy import, SFTP and remote editing.
-- Inline ghost-text completion (Copilot language server / OpenAI / local model).
-- Drag-and-drop docking and the 2×2 Command Center split.
-
-Screenshots: `../docs/screenshots/tauri-spike/` (browser preview) and
-`../docs/screenshots/tauri-native/` (native window).
+- Windows and macOS builds are untested; metrics readers are Linux-only.
+- Telnet profiles from CrossTerm 1 are skipped on import.
+- Drag-and-drop panel docking.

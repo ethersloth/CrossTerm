@@ -2,12 +2,12 @@
 // progress is steps finished / steps planned. No timers pad the duration.
 import { useEffect, useState } from 'react';
 import { backend } from './backend';
-import { setState } from './store';
+import { errText, setState } from './store';
 
 interface Step { label: string; state: 'run' | 'done' | 'fail'; detail?: string }
 
 const hold = new URLSearchParams(location.search).has('holdSplash');
-const PLANNED = 5;
+const PLANNED = 6;
 
 export function Splash() {
   const [steps, setSteps] = useState<Step[]>([]);
@@ -20,19 +20,27 @@ export function Splash() {
       try {
         const detail = (await fn()) || undefined;
         setSteps((s) => s.map((x) => (x.label === label ? { ...x, state: 'done', detail } : x)));
-      } catch (e: any) {
-        setSteps((s) => s.map((x) => (x.label === label ? { ...x, state: 'fail', detail: String(e.message ?? e) } : x)));
+      } catch (e) {
+        setSteps((s) => s.map((x) => (x.label === label ? { ...x, state: 'fail', detail: errText(e) } : x)));
       }
     };
     (async () => {
       await run('Starting workstation backend', async () => {
+        // A reloaded page must not leave orphaned shells behind.
+        await backend.reset();
         const info = await backend.init();
         setState({ info });
         return `${info.hostname} · ${info.arch}`;
       });
+      await run('Loading settings and profiles', async () => {
+        const [settings, profiles] = await Promise.all([backend.settings(), backend.profiles()]);
+        setState({ settings, profiles });
+        return `${profiles.length} profiles`;
+      });
       await run('Loading connection inventory', async () => {
-        const c = await backend.connections();
-        return `${c.ssh.length} ssh · ${c.serial.length} serial`;
+        const inventory = await backend.connections();
+        setState({ inventory });
+        return `${inventory.ssh.length} ssh · ${inventory.serial.length} serial`;
       });
       await run('Reading project workspace', async () => {
         const git = await backend.git();

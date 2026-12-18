@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { backend } from './backend';
-import { activeSession, openSession, setState, useStore, type Workspace } from './store';
-import { ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
+import { backend, blankProfile } from './backend';
+import { activeSession, getState, openSession, sessionProfile, setState, useStore, type Workspace } from './store';
+import { CommandsPanel, ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
 import { EditorPanel } from './panels/EditorPanel';
-import { TerminalPanel, tabTitle } from './panels/TerminalPanel';
+import { CommandCenter, TerminalHost, TerminalPanel } from './panels/TerminalPanel';
+import { tabTitle } from './term/manager';
 import { TelemetryPanel } from './panels/TelemetryPanel';
 import { AssistantPanel } from './panels/AssistantPanel';
+import { MediaPanel } from './panels/MediaPanel';
+import { PortStatsPanel, SerialConfigPanel, SerialConsole, useSerialSession } from './panels/SerialPanel';
+import { Dialogs } from './Dialogs';
 import { Splash } from './Splash';
-import { IconBranch, IconCheck, IconLayout, IconPalette, IconSplit, IconTerminal } from './ui/icons';
+import { IconBranch, IconCheck, IconGear, IconLayout, IconPalette, IconPlus, IconSerial, IconSpark, IconSplit, IconTerminal } from './ui/icons';
 
 const WORKSPACES: { id: Workspace; label: string }[] = [
   { id: 'developer', label: 'Developer Workspace' },
   { id: 'command-center', label: 'Command Center' },
+  { id: 'serial', label: 'Serial Diagnostics' },
 ];
 
 function useSize(key: string, initial: number) {
@@ -42,6 +47,7 @@ function TitleBar() {
   const crt = useStore((s) => s.crt);
   const session = useStore((s) => activeSession(s));
   const host = useStore((s) => s.info?.hostname);
+  const connected = useStore((s) => s.sessions.filter((x) => x.state === 'connected').length);
   return (
     <header className="titlebar">
       <div className="brand">
@@ -53,16 +59,23 @@ function TitleBar() {
         {WORKSPACES.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
       </select>
       <div className="spacer" />
-      <div className={`target-pill ${session?.state === 'connected' ? '' : 'idle'}`}>
+      <div className={`target-pill ${session?.state === 'connected' ? '' : 'idle'}`} title={workspace === 'command-center' ? `${connected} connected sessions` : undefined}>
         <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} />
-        {session ? `${tabTitle(session)}${session.kind === 'local' ? ` (${host})` : ''}` : 'No active session'}
+        {workspace === 'command-center' && connected > 1
+          ? `Connected: ${connected} sessions`
+          : session
+            ? `${tabTitle(session)}${session.kind === 'local' ? ` (${host})` : ''}`
+            : 'No active session'}
       </div>
       <div className="vsep" />
       <div style={{ display: 'flex', gap: 6 }}>
-        <button className="iconbtn" title="New local shell" onClick={() => openSession('local', '', 'Local')}><IconTerminal /></button>
-        <button className="iconbtn" title="Toggle workspace" onClick={() => setState((s) => ({ workspace: s.workspace === 'developer' ? 'command-center' : 'developer' }))}><IconSplit /></button>
+        <button className="iconbtn" title="New local shell (Ctrl+Shift+T)" onClick={() => openSession('local', '')}><IconTerminal /></button>
+        <button className="iconbtn" title="New connection profile (Ctrl+Shift+N)" onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}><IconPlus /></button>
+        <button className="iconbtn" title="Command Center 2×2 (Ctrl+2)" onClick={() => setState((s) => ({ workspace: s.workspace === 'command-center' ? 'developer' : 'command-center' }))}><IconSplit /></button>
+        <button className="iconbtn" title="Serial Diagnostics (Ctrl+3)" onClick={() => setState({ workspace: 'serial' })}><IconSerial /></button>
         <button className="iconbtn" title={`CRT scanlines ${crt ? 'on' : 'off'}`} onClick={() => setState((s) => ({ crt: !s.crt }))}><IconLayout /></button>
         <button className="iconbtn" title={`Theme: ${theme} (click to switch)`} onClick={() => setState((s) => ({ theme: s.theme === 'vapor' ? 'phosphor' : 'vapor' }))}><IconPalette /></button>
+        <button className="iconbtn" title="Settings (Ctrl+,)" onClick={() => setState({ dialog: { kind: 'settings' } })}><IconGear /></button>
       </div>
     </header>
   );
@@ -75,7 +88,8 @@ function StatusBar() {
   const cursor = useStore((s) => s.cursor);
   const language = useStore((s) => s.language);
   const activeFile = useStore((s) => s.activeFile);
-  const mode = backend.mode;
+  const workspace = useStore((s) => s.workspace);
+  const profile = useStore((s) => sessionProfile(s, activeSession(s)));
   const counts = ['ssh', 'local', 'serial']
     .map((k) => [k, sessions.filter((s) => s.kind === k && s.state === 'connected').length] as const)
     .filter(([, n]) => n);
@@ -89,14 +103,17 @@ function StatusBar() {
         {counts.length ? `${counts.reduce((a, [, n]) => a + n, 0)} sessions (${counts.map(([k, n]) => `${n} ${k === 'ssh' ? 'SSH' : k === 'local' ? 'Local' : 'Serial'}`).join(', ')})` : 'No sessions'}
       </span>
       <span className="spacer" style={{ flex: 1 }} />
-      {activeFile && cursor && <span className="item">Ln {cursor.line}, Col {cursor.col}</span>}
-      {activeFile && <span className="item">{language ?? 'plain'}</span>}
+      {workspace === 'developer' && activeFile && cursor && <span className="item">Ln {cursor.line}, Col {cursor.col}</span>}
+      {workspace === 'developer' && activeFile && <span className="item">{language ?? 'plain'}</span>}
       <span className="item">UTF-8</span>
       <span className="sep" />
-      <span className="item" title="Backend in use">{mode === 'tauri' ? 'native' : 'preview bridge'}</span>
-      <span className="sep" />
+      {workspace === 'command-center' && <><span className="item">Layout: 2×2</span><span className="sep" /></>}
+      {session?.logging && <><span className="item" title={session.logging}>● Logging</span><span className="sep" /></>}
       <span className="item">
-        <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} /> Target: {session ? `${session.label} (${session.kind === 'ssh' ? 'SSH' : session.kind === 'local' ? 'Local' : 'Serial'})` : 'none'}
+        <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} />{' '}
+        {session?.kind === 'serial' && profile
+          ? `Serial: ${profile.serial.baud}/${profile.serial.dataBits}${profile.serial.parity[0].toUpperCase()}${profile.serial.stopBits}`
+          : `Target: ${session ? `${session.label} (${session.kind === 'ssh' ? 'SSH' : session.kind === 'local' ? 'Local' : 'Serial'})` : 'none'}`}
       </span>
     </footer>
   );
@@ -112,14 +129,49 @@ function Notice() {
   );
 }
 
+function RightTabs() {
+  const tab = useStore((s) => s.rightTab);
+  return (
+    <div className="panel" style={{ flex: 1 }}>
+      <div className="panel-head tabs-head">
+        <button className={`ptab ${tab === 'assistant' ? 'on' : ''}`} onClick={() => setState({ rightTab: 'assistant' })}><IconSpark width={15} height={15} /> AI Assistant</button>
+        <button className={`ptab ${tab === 'media' ? 'on' : ''}`} onClick={() => setState({ rightTab: 'media' })}>♪ Media</button>
+      </div>
+      <div style={{ display: tab === 'assistant' ? 'contents' : 'none' }}><AssistantPanel embedded /></div>
+      {tab === 'media' && <MediaPanel />}
+    </div>
+  );
+}
+
+function useShortcuts() {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (e.shiftKey && key === 't') openSession('local', '');
+      else if (e.shiftKey && key === 'n') setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } });
+      else if (!e.shiftKey && key === ',') setState({ dialog: { kind: 'settings' } });
+      else if (!e.shiftKey && ['1', '2', '3'].includes(key)) setState({ workspace: (['developer', 'command-center', 'serial'] as Workspace[])[Number(key) - 1] });
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('keydown', k, true);
+    return () => window.removeEventListener('keydown', k, true);
+  }, []);
+}
+
 export function App() {
   const theme = useStore((s) => s.theme);
   const crt = useStore((s) => s.crt);
   const workspace = useStore((s) => s.workspace);
+  const serial = useSerialSession();
   const [left, setLeft] = useSize('ct2.left', 272);
   const [right, setRight] = useSize('ct2.right', 372);
   const [termFrac, setTermFrac] = useSize('ct2.term', 0.4);
   const center = useRef<HTMLDivElement>(null);
+  useShortcuts();
 
   useEffect(() => {
     document.body.className = `theme-${theme}`;
@@ -127,46 +179,63 @@ export function App() {
 
   // Git status refresh (cheap, local only).
   useEffect(() => {
-    const t = setInterval(() => backend.git().then((git) => setState({ git })).catch(() => {}), 5000);
+    const t = setInterval(() => !document.hidden && backend.git().then((git) => setState({ git })).catch(() => {}), 5000);
     return () => clearInterval(t);
   }, []);
 
-  const showEditor = workspace === 'developer';
+  // Opening a serial session from elsewhere doesn't switch workspaces; the
+  // serial workspace follows the active serial session.
+  useEffect(() => {
+    const s = activeSession(getState());
+    if (workspace === 'serial' && s && s.kind !== 'serial' && serial) setState({ activeSid: serial.sid });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace]);
+
+  let leftCol: React.ReactNode;
+  let centerCol: React.ReactNode;
+  let rightCol: React.ReactNode;
+  if (workspace === 'command-center') {
+    leftCol = (<><ConnectionsPanel /><CommandsPanel /></>);
+    centerCol = <CommandCenter />;
+    rightCol = (<><TelemetryPanel /><RightTabs /></>);
+  } else if (workspace === 'serial') {
+    leftCol = (<><ConnectionsPanel grow={!serial} /><SerialConfigPanel /></>);
+    centerCol = <SerialConsole />;
+    rightCol = serial ? (<><PortStatsPanel /><RightTabs /></>) : (<><TelemetryPanel /><RightTabs /></>);
+  } else {
+    leftCol = (<><ConnectionsPanel /><ProjectPanel /></>);
+    centerCol = (
+      <>
+        <div className="col" style={{ flex: `${1 - termFrac} 1 0` }}><EditorPanel /></div>
+        <div
+          className="splitter-h"
+          onPointerDown={drag('y', (d) => {
+            const h = center.current?.clientHeight ?? 1;
+            setTermFrac(Math.min(0.8, Math.max(0.15, termFrac - d / h)));
+          })}
+        />
+        <div className="col" style={{ flex: `${termFrac} 1 0` }}><TerminalPanel /></div>
+      </>
+    );
+    rightCol = (<><TelemetryPanel /><RightTabs /></>);
+  }
 
   return (
     <>
-      <div className={`app theme-${theme} ${crt ? 'crt' : ''}`}>
+      <div className={`app theme-${theme} ${crt ? 'crt' : ''} ws-${workspace}`}>
         <TitleBar />
         <div className="main" style={{ gridTemplateColumns: `${left}px 8px minmax(0,1fr) 8px ${right}px` }}>
-          <div className="col" style={{ gap: 8 }}>
-            <ConnectionsPanel />
-            <ProjectPanel />
-          </div>
+          <div className="col" style={{ gap: 8 }}>{leftCol}</div>
           <div className="splitter-v" onPointerDown={drag('x', (d) => setLeft(Math.min(480, Math.max(200, left + d))))} />
-          <div className="col" ref={center}>
-            {showEditor && (
-              <>
-                <div className="col" style={{ flex: `${1 - termFrac} 1 0` }}><EditorPanel /></div>
-                <div
-                  className="splitter-h"
-                  onPointerDown={drag('y', (d) => {
-                    const h = center.current?.clientHeight ?? 1;
-                    setTermFrac(Math.min(0.8, Math.max(0.15, termFrac - d / h)));
-                  })}
-                />
-              </>
-            )}
-            <div className="col" style={{ flex: showEditor ? `${termFrac} 1 0` : '1 1 0' }}><TerminalPanel /></div>
-          </div>
+          <div className="col" ref={center}>{centerCol}</div>
           <div className="splitter-v" onPointerDown={drag('x', (d) => setRight(Math.min(560, Math.max(280, right - d))))} />
-          <div className="col" style={{ gap: 8 }}>
-            <TelemetryPanel />
-            <AssistantPanel />
-          </div>
+          <div className="col" style={{ gap: 8 }}>{rightCol}</div>
         </div>
         <Notice />
         <StatusBar />
       </div>
+      <TerminalHost />
+      <Dialogs />
       <Splash />
     </>
   );

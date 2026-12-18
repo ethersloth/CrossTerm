@@ -1,0 +1,321 @@
+//! AI providers. Chat runs the user's own CLI (Claude Code, Codex, Copilot) in
+//! a read-only mode, or an OpenAI-compatible HTTP endpoint (OpenAI, Ollama, LM
+//! Studio). Inline completion uses the endpoint (fast) or a CLI on demand.
+//! API keys live in the OS keyring, never in settings files or the webview.
+
+use crate::{err, valid_id, AppState, Res};
+use serde::Serialize;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const MAX_PROMPT: usize = 200_000;
+const KEYRING_SERVICE: &str = "crossterm2";
+const KEYRING_USER: &str = "openai-compatible-api-key";
+
+fn api_key() -> Option<String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?.get_password().ok().filter(|k| !k.is_empty())
+}
+
+#[tauri::command]
+pub fn ct_ai_set_key(key: String) -> Res<bool> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(err)?;
+    if key.trim().is_empty() {
+        let _ = entry.delete_credential();
+        return Ok(false);
+    }
+    entry.set_password(key.trim()).map_err(|e| format!("OS keyring unavailable: {e}"))?;
+    Ok(true)
+}
+
+/// HTTPS is required except for endpoints that are clearly local/private
+/// (localhost, RFC 1918, .local/.lan, single-label hosts) the user configured.
+pub fn check_endpoint(url: &str) -> Res<()> {
+    let u = reqwest::Url::parse(url).map_err(|_| "invalid endpoint URL".to_string())?;
+    match u.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = u.host_str().unwrap_or("");
+            let private = match host.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+                Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+                Err(_) => host == "localhost" || !host.contains('.') || host.ends_with(".local") || host.ends_with(".lan"),
+            };
+            if private {
+                Ok(())
+            } else {
+                Err("plain http is only allowed for local or private-network endpoints".into())
+            }
+        }
+        _ => Err("endpoint must be http(s)".into()),
+    }
+}
+
+fn version_of(cmd: &str) -> Option<String> {
+    let mut c = Command::new(cmd);
+    crate::clean_command(&mut c);
+    let out = c.arg("--version").stdin(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).lines().next().map(|s| s.trim().to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    id: &'static str,
+    name: &'static str,
+    detail: Option<String>,
+    available: bool,
+    chat: bool,
+    completion: bool,
+}
+
+#[tauri::command]
+pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let s = st.settings.lock().unwrap().clone();
+        let (codex, claude, copilot) = (version_of("codex"), version_of("claude"), version_of("copilot"));
+        let key = api_key().is_some();
+        let endpoint_ready = !s.completion.base_url.is_empty() && (key || !s.completion.base_url.starts_with("https://api.openai.com"));
+        vec![
+            Provider { id: "codex", name: "ChatGPT Codex", available: codex.is_some(), detail: codex, chat: true, completion: true },
+            Provider { id: "claude", name: "Claude Code", available: claude.is_some(), detail: claude, chat: true, completion: true },
+            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.is_some(), detail: copilot, chat: true, completion: false },
+            Provider {
+                id: "openai",
+                name: "OpenAI API",
+                available: endpoint_ready && !s.chat_model.is_empty(),
+                detail: Some(if endpoint_ready {
+                    format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
+                } else {
+                    "add an API key in Settings".into()
+                }),
+                chat: true,
+                completion: true,
+            },
+        ]
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[derive(Serialize, Clone)]
+struct AiDone {
+    code: Option<i32>,
+    error: Option<String>,
+}
+
+async fn chat_http(base: &str, model: &str, system: &str, user: &str, max_tokens: u32) -> Res<String> {
+    check_endpoint(base)?;
+    if model.is_empty() {
+        return Err("no model configured (Settings → AI)".into());
+    }
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(90)).build().map_err(err)?;
+    let mut req = client.post(url).json(&serde_json::json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "temperature": 0.2,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    }));
+    if let Some(k) = api_key() {
+        req = req.bearer_auth(k);
+    }
+    let resp = req.send().await.map_err(|e| format!("endpoint unreachable: {e}"))?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("bad response: {e}"))?;
+    if !status.is_success() {
+        let msg = body.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("request failed");
+        return Err(format!("{status}: {msg}"));
+    }
+    body.pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "response had no content".into())
+}
+
+fn cli_command(provider: &str, root: &std::path::Path, prompt: &str, for_completion: bool) -> Res<(Command, Option<String>)> {
+    Ok(match provider {
+        "claude" => {
+            let mut c = Command::new("claude");
+            let tools = if for_completion { "" } else { "Read,Grep,Glob" };
+            c.args(["-p", "--output-format", "text", "--no-session-persistence", "--tools", tools]);
+            (c, Some(prompt.to_string()))
+        }
+        "codex" => {
+            let mut c = Command::new("codex");
+            c.args(["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-C"])
+                .arg(root)
+                .arg("-");
+            (c, Some(prompt.to_string()))
+        }
+        "copilot" => {
+            if prompt.len() > 100_000 {
+                return Err("prompt too long for Copilot".into());
+            }
+            let mut c = Command::new("copilot");
+            c.args(["-s", "--no-color", "--deny-tool", "shell", "--deny-tool", "write", "-p", prompt]);
+            (c, None)
+        }
+        other => return Err(format!("{other} is not a CLI provider")),
+    })
+}
+
+#[tauri::command]
+pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: String, prompt: String) -> Res<()> {
+    valid_id(&rid)?;
+    if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT {
+        return Err("empty or oversized prompt".into());
+    }
+    if provider == "openai" {
+        let s = st.settings.lock().unwrap().clone();
+        tauri::async_runtime::spawn(async move {
+            let r = chat_http(
+                &s.completion.base_url,
+                &s.chat_model,
+                "You are the assistant inside CrossTerm, a remote engineering workstation. Be concise.",
+                &prompt,
+                1500,
+            )
+            .await;
+            match r {
+                Ok(text) => {
+                    let _ = app.emit(&format!("ai-data-{rid}"), text);
+                    let _ = app.emit(&format!("ai-done-{rid}"), AiDone { code: Some(0), error: None });
+                }
+                Err(e) => {
+                    let _ = app.emit(&format!("ai-done-{rid}"), AiDone { code: Some(1), error: Some(e) });
+                }
+            }
+        });
+        return Ok(());
+    }
+    let root = st.root();
+    let (mut cmd, stdin_prompt) = cli_command(&provider, &root, &prompt, false)?;
+    crate::clean_command(&mut cmd);
+    let mut child = cmd
+        .current_dir(&root)
+        .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(err)?;
+    if let Some(p) = stdin_prompt {
+        let mut stdin = child.stdin.take().unwrap();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(p.as_bytes());
+        });
+    }
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let child = Arc::new(Mutex::new(child));
+    st.asks.lock().unwrap().insert(rid.clone(), child.clone());
+    let err_buf = Arc::new(Mutex::new(String::new()));
+    let eb = err_buf.clone();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        *eb.lock().unwrap() = s;
+    });
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut pending: Vec<u8> = vec![];
+        let ev = format!("ai-data-{rid}");
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            pending.extend_from_slice(&buf[..n]);
+            let text = crate::take_utf8(&mut pending);
+            if !text.is_empty() {
+                let _ = app.emit(&ev, text);
+            }
+        }
+        let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
+        let error = (code != Some(0)).then(|| {
+            let e = err_buf.lock().unwrap();
+            e.trim().lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+        });
+        app.state::<AppState>().asks.lock().unwrap().remove(&rid);
+        let _ = app.emit(&format!("ai-done-{rid}"), AiDone { code, error });
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ct_ai_cancel(st: State<AppState>, rid: String) {
+    if let Some(c) = st.asks.lock().unwrap().get(&rid) {
+        let _ = c.lock().unwrap().kill();
+    }
+}
+
+const COMPLETE_SYSTEM: &str = "You are a code completion engine inside an editor. Reply with ONLY the text to insert at <CURSOR>: \
+no explanations, no markdown fences, no repetition of the surrounding code. Keep it short (at most a few lines). \
+If nothing sensible fits, reply with nothing.";
+
+fn strip_fences(s: &str) -> String {
+    let t = s.trim_matches('\n');
+    if let Some(rest) = t.strip_prefix("```") {
+        let body = rest.split_once('\n').map(|(_, b)| b).unwrap_or("");
+        return body.trim_end().trim_end_matches("```").trim_end_matches('\n').to_string();
+    }
+    t.to_string()
+}
+
+/// Inline completion for the editor. The UI decides when to ask (debounced for
+/// the HTTP endpoint, explicit shortcut for CLI providers) and never applies
+/// anything without the user pressing Tab.
+#[tauri::command]
+pub async fn ct_ai_complete(app: AppHandle, prefix: String, suffix: String, language: String, path: String) -> Res<String> {
+    let st = app.state::<AppState>();
+    let s = st.settings.lock().unwrap().clone();
+    let pre: String = prefix.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+    let suf: String = suffix.chars().take(2000).collect();
+    let user = format!("File: {path} ({language})\n{pre}<CURSOR>{suf}");
+    let out = match s.completion.provider.as_str() {
+        "openai" => chat_http(&s.completion.base_url, &s.completion.model, COMPLETE_SYSTEM, &user, 200).await?,
+        p @ ("claude" | "codex") => {
+            let root = st.root();
+            let prompt = format!("{COMPLETE_SYSTEM}\n\n{user}");
+            let (cmd, stdin) = cli_command(p, &root, &prompt, true)?;
+            let (code, out, e) = tauri::async_runtime::spawn_blocking(move || {
+                let mut cmd = cmd;
+                cmd.current_dir(&root);
+                crate::run_with_timeout(cmd, stdin.map(String::into_bytes), 90)
+            })
+            .await
+            .map_err(err)??;
+            if code != 0 {
+                return Err(e.trim().lines().last().unwrap_or("provider failed").to_string());
+            }
+            String::from_utf8_lossy(&out).to_string()
+        }
+        _ => return Err("inline completion is off (Settings → AI)".into()),
+    };
+    Ok(strip_fences(&out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_policy() {
+        assert!(check_endpoint("https://api.openai.com/v1").is_ok());
+        assert!(check_endpoint("http://localhost:11434/v1").is_ok());
+        assert!(check_endpoint("http://192.168.1.20:11434/v1").is_ok());
+        assert!(check_endpoint("http://gregdebnas:11434/v1").is_ok());
+        assert!(check_endpoint("http://example.com/v1").is_err());
+        assert!(check_endpoint("ftp://x").is_err());
+    }
+
+    #[test]
+    fn fences_are_stripped() {
+        assert_eq!(strip_fences("```go\nreturn nil\n```"), "return nil");
+        assert_eq!(strip_fences("x := 1"), "x := 1");
+    }
+}

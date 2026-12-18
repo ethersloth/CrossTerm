@@ -1,25 +1,42 @@
 // Minimal app store (useSyncExternalStore). Every session carries a stable id
 // and an explicit target; nothing routes "to whatever tab is active" implicitly.
 import { useSyncExternalStore } from 'react';
-import type { AiProvider, GitInfo, InitInfo, SessionKind } from './backend';
+import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, Settings, XferEvent } from './backend';
 
 export type Theme = 'vapor' | 'phosphor';
-export type Workspace = 'developer' | 'command-center' | 'diagnostics';
+export type Workspace = 'developer' | 'command-center' | 'serial';
 
 export interface Session {
   sid: string;
-  kind: SessionKind;
-  target: string; // shell path, ssh alias or serial device
+  open: OpenKind;
+  /** Profile id, ssh alias, or '' for the default local shell. */
+  target: string;
+  kind: 'local' | 'ssh' | 'serial';
   label: string;
   state: 'connecting' | 'connected' | 'closed' | 'error';
   error?: string;
+  /** For SSH sessions: the target string remote file/telemetry calls use. */
+  remote?: string;
+  profileId?: string;
+  logging?: string | null;
+  xfer?: XferEvent | null;
 }
 
 export interface OpenFile {
+  /** Unique key: local path, or `<remote target>::<absolute path>`. */
+  key: string;
   path: string;
+  remote?: { target: string; label: string };
   mtimeMs: number;
   dirty: boolean;
+  readOnly: boolean;
 }
+
+export type Dialog =
+  | { kind: 'profile'; profile: Profile }
+  | { kind: 'settings' }
+  | { kind: 'import' }
+  | null;
 
 export interface State {
   theme: Theme;
@@ -27,8 +44,12 @@ export interface State {
   crt: boolean;
   info: InitInfo | null;
   git: GitInfo | null;
+  inventory: ConnectionInventory | null;
+  profiles: Profile[];
+  settings: Settings | null;
   sessions: Session[];
   activeSid: string | null;
+  grid: (string | null)[];
   selectedConn: string | null;
   files: OpenFile[];
   activeFile: string | null;
@@ -36,6 +57,9 @@ export interface State {
   language: string | null;
   providers: AiProvider[];
   provider: string | null;
+  leftTab: 'project' | 'remote';
+  rightTab: 'assistant' | 'media';
+  dialog: Dialog;
   notice: { kind: 'error' | 'info'; text: string } | null;
 }
 
@@ -49,12 +73,16 @@ const saved = (() => {
 
 let state: State = {
   theme: saved.theme === 'phosphor' ? 'phosphor' : 'vapor',
-  workspace: saved.workspace ?? 'developer',
+  workspace: ['developer', 'command-center', 'serial'].includes(saved.workspace) ? saved.workspace : 'developer',
   crt: saved.crt ?? false,
   info: null,
   git: null,
+  inventory: null,
+  profiles: [],
+  settings: null,
   sessions: [],
   activeSid: null,
+  grid: [null, null, null, null],
   selectedConn: null,
   files: [],
   activeFile: null,
@@ -62,19 +90,20 @@ let state: State = {
   language: null,
   providers: [],
   provider: saved.provider ?? null,
+  leftTab: 'project',
+  rightTab: saved.rightTab === 'media' ? 'media' : 'assistant',
+  dialog: null,
   notice: null,
 };
 
 const subs = new Set<() => void>();
+const PERSIST: (keyof State)[] = ['theme', 'workspace', 'crt', 'provider', 'rightTab'];
 
 export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const p = typeof patch === 'function' ? patch(state) : patch;
   state = { ...state, ...p };
-  if ('theme' in p || 'workspace' in p || 'crt' in p || 'provider' in p) {
-    localStorage.setItem(
-      'ct2.prefs',
-      JSON.stringify({ theme: state.theme, workspace: state.workspace, crt: state.crt, provider: state.provider }),
-    );
+  if (PERSIST.some((k) => k in p)) {
+    localStorage.setItem('ct2.prefs', JSON.stringify(Object.fromEntries(PERSIST.map((k) => [k, state[k]]))));
   }
   subs.forEach((f) => f());
 }
@@ -103,12 +132,36 @@ export function newSid() {
   return `s${Date.now().toString(36)}${counter}`;
 }
 
-export function openSession(kind: SessionKind, target: string, label: string) {
+/** Register a session; the terminal manager starts it. Returns the sid. */
+export function openSession(open: OpenKind, target: string): string {
+  const s = getState();
+  let kind: Session['kind'] = open === 'alias' ? 'ssh' : 'local';
+  let label = open === 'alias' ? target : 'Local';
+  let remote: string | undefined = open === 'alias' ? `alias:${target}` : undefined;
+  let profileId: string | undefined;
+  if (open === 'profile') {
+    const p = s.profiles.find((x) => x.id === target);
+    if (!p) {
+      notify('That profile no longer exists.');
+      return '';
+    }
+    kind = p.kind;
+    label = p.name;
+    profileId = p.id;
+    remote = p.kind === 'ssh' ? p.id : undefined;
+  }
   const sid = newSid();
-  setState((s) => ({
-    sessions: [...s.sessions, { sid, kind, target, label, state: 'connecting' }],
-    activeSid: sid,
-  }));
+  setState((st) => {
+    // Fill the first empty Command Center cell too.
+    const grid = [...st.grid];
+    const free = grid.indexOf(null);
+    if (free >= 0) grid[free] = sid;
+    return {
+      sessions: [...st.sessions, { sid, open, target, kind, label, remote, profileId, state: 'connecting' }],
+      activeSid: sid,
+      grid,
+    };
+  });
   return sid;
 }
 
@@ -116,10 +169,20 @@ export function activeSession(s: State = state) {
   return s.sessions.find((x) => x.sid === s.activeSid) ?? null;
 }
 
+export function sessionProfile(s: State, sess: Session | null) {
+  return sess?.profileId ? s.profiles.find((p) => p.id === sess.profileId) ?? null : null;
+}
+
 let noticeTimer: number | undefined;
 export function notify(text: string, kind: 'error' | 'info' = 'error') {
   setState({ notice: { kind, text } });
   clearTimeout(noticeTimer);
-  noticeTimer = window.setTimeout(() => setState({ notice: null }), 8000);
+  noticeTimer = window.setTimeout(() => setState({ notice: null }), kind === 'error' ? 10000 : 6000);
   if (kind === 'error') console.error('[crossterm]', text);
+}
+
+export function errText(e: unknown): string {
+  if (typeof e === 'string') return e;
+  if (e && typeof e === 'object' && 'message' in e) return String((e as { message: unknown }).message);
+  return String(e);
 }
