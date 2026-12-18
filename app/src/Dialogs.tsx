@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { backend, type AiAccount, type AiAccounts, type ImportReport, type Profile, type Settings } from './backend';
+import { backend, type AiAccount, type AiAccounts, type CopilotSignIn, type CopilotStatus, type ImportReport, type Profile, type Settings } from './backend';
 import { errText, getState, notify, openSession, setState, useStore, type Theme } from './store';
 import { chooseProjectFolder, reloadProfiles } from './panels/Sidebar';
 import { THEMES } from './theme/themes';
@@ -276,6 +276,7 @@ function SettingsDialog() {
         <Field label="Inline completion">
           <select value={st.completion.provider} onChange={(e) => comp({ provider: e.target.value as Settings['completion']['provider'] })}>
             <option value="off">Off</option>
+            <option value="copilot">GitHub Copilot (as you type)</option>
             <option value="openai">OpenAI-compatible API (fast, as you type)</option>
             <option value="claude">Claude Code CLI (on request, Alt+\)</option>
             <option value="codex">Codex CLI (on request, Alt+\)</option>
@@ -355,6 +356,98 @@ function AccountCard({ a, npm }: { a: AiAccount; npm: string | null }) {
           {state === 'signin' && 'Opens the sign-in in a terminal tab; your browser does the rest.'}
           {state === 'unknown' && 'Ready if you have signed in before.'}
           {state === 'ready' && a.version}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Copilot ghost-text completions through GitHub's Copilot language server. */
+function CopilotCompletions({ npm }: { npm: string | null }) {
+  const provider = useStore((s) => s.settings?.completion.provider);
+  const [st, setSt] = useState<CopilotStatus | null>(null);
+  const [code, setCode] = useState<CopilotSignIn | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const refresh = () => backend.copilotStatus().then(setSt).catch((e) => setErr(errText(e)));
+  useEffect(() => {
+    refresh();
+    const un = backend.onCopilotStatus((s) => {
+      setSt(s);
+      if (s.kind === 'Normal') setCode(null);
+    });
+    window.addEventListener('ct-ai-accounts-changed', refresh);
+    return () => {
+      un.then((f) => f());
+      window.removeEventListener('ct-ai-accounts-changed', refresh);
+    };
+  }, []);
+  const signIn = async () => {
+    setErr(null);
+    try {
+      const r = await backend.copilotSignIn();
+      if (r.signedIn || !r.userCode) refresh();
+      else setCode(r);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const openGitHub = async () => {
+    if (!code?.userCode) return;
+    try {
+      await navigator.clipboard.writeText(code.userCode);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+    backend.copilotFinishSignIn().catch((e) => setErr(errText(e)));
+  };
+  const use = async () => {
+    const s = getState().settings!;
+    try {
+      const saved = await backend.saveSettings({ ...s, completion: { ...s.completion, provider: 'copilot', auto: true } });
+      setState({ settings: saved });
+      notify('Copilot now suggests code as you type', 'info');
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const kind = st?.kind ?? 'Checking';
+  const ready = kind === 'Normal';
+  const state = kind === 'NotInstalled' ? 'missing' : ready ? 'ready' : kind === 'Error' ? 'signin' : 'unknown';
+  return (
+    <div className={`acct wide ${state}`}>
+      <div className="acct-head">
+        <span className={`dot ${ready ? '' : state === 'unknown' ? 'warn' : 'off'}`} />
+        <span className="acct-name">GitHub Copilot code completion</span>
+        <span className="spacer" />
+        <span className="chip">
+          {{ NotInstalled: 'Not installed', Error: 'Not signed in', Normal: provider === 'copilot' ? 'In use' : 'Ready', Starting: 'Starting…', Checking: 'Checking…' }[kind] ?? kind}
+        </span>
+      </div>
+      <div className="acct-plan">Ghost-text suggestions as you type, from the same engine VS Code uses. Needs a Copilot plan (Free works).</div>
+      {code?.userCode && !ready && (
+        <div className="device-code">
+          <span>Your code:</span>
+          <b>{code.userCode}</b>
+          <button className="btn primary" onClick={openGitHub}>Copy code &amp; open GitHub</button>
+          <span className="acct-note">{copied ? 'Copied. ' : ''}Paste it on the GitHub page and approve; this updates by itself.</span>
+        </div>
+      )}
+      <div className="acct-actions">
+        {state === 'missing' && (
+          <button className="btn primary" disabled={!npm} onClick={() => { setState({ dialog: null, workspace: 'developer' }); openSession('setup', 'copilot-lsinstall'); }}>
+            Install
+          </button>
+        )}
+        {state === 'signin' && !code && <button className="btn primary" onClick={signIn}>Sign in with GitHub</button>}
+        {ready && provider !== 'copilot' && <button className="btn primary" onClick={use}>Use for code completion</button>}
+        {ready && <button className="btn tiny" onClick={() => backend.copilotSignOut().then(refresh).catch((e) => setErr(errText(e)))}>Sign out</button>}
+        <span className="acct-note">
+          {state === 'missing' && (npm ? 'Installs GitHub’s Copilot language server with npm.' : 'Install Node.js first (it provides npm).')}
+          {state === 'signin' && !code && 'A one-time GitHub sign-in in your browser. Separate from the Copilot chat CLI above.'}
+          {state === 'unknown' && (st?.message || '')}
+          {err && <span className="err">{err}</span>}
         </span>
       </div>
     </div>
@@ -449,6 +542,7 @@ function AiDialog() {
       <div className="acct-grid">
         {!acc && <div className="note">Checking what is installed…</div>}
         {acc?.clis.map((a) => <AccountCard key={a.id} a={a} npm={acc.npm} />)}
+        {acc && <CopilotCompletions npm={acc.npm} />}
       </div>
 
       <div className="subhead">Or pay per use with an API key</div>

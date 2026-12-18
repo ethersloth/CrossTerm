@@ -86,7 +86,7 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
         vec![
             Provider { id: "codex", name: "ChatGPT Codex", available: codex.0, detail: Some(codex.1), chat: true, completion: true },
             Provider { id: "claude", name: "Claude Code", available: claude.0, detail: Some(claude.1), chat: true, completion: true },
-            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: false },
+            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: true },
             Provider {
                 id: "openai",
                 name: "OpenAI API",
@@ -313,6 +313,8 @@ mod tests {
         assert_eq!(setup_argv("codex-install", user).unwrap().0.join(" "), "npm install -g --prefix /home/u/.local @openai/codex");
         assert_eq!(setup_argv("claude-login", none).unwrap().0.join(" "), "claude auth login");
         assert_eq!(setup_argv("copilot-login", none).unwrap().0.join(" "), "copilot login");
+        assert_eq!(setup_argv("copilot-lsinstall", none).unwrap().0.join(" "), "npm install -g @github/copilot-language-server");
+        assert!(setup_argv("codex-lsinstall", none).is_err());
         for bad in ["rm-install", "codex-exec", "codex", "", "codex-install;id", "../codex-login"] {
             assert!(setup_command(bad).is_err(), "{bad}");
         }
@@ -468,6 +470,15 @@ fn setup_argv(action: &str, fallback_prefix: impl Fn() -> Option<String>) -> Res
             }
             argv.push(package.into());
             Ok((argv, format!("Install {name}")))
+        }
+        // The editor completion engine VS Code uses (Copilot language server).
+        "lsinstall" if id == "copilot" => {
+            let mut argv = v(&["npm", "install", "-g"]);
+            if let Some(prefix) = fallback_prefix() {
+                argv.extend(["--prefix".to_string(), prefix]);
+            }
+            argv.push("@github/copilot-language-server".into());
+            Ok((argv, "Install Copilot completions".into()))
         }
         "login" => Ok((if id == "claude" { v(&["claude", "auth", "login"]) } else { v(&[id, "login"]) }, format!("Sign in: {name}"))),
         _ => Err("unknown setup action".into()),

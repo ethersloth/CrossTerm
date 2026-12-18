@@ -142,6 +142,7 @@ export function openSession(open: OpenKind, target: string): string {
     'codex-install': 'Install ChatGPT Codex', 'codex-login': 'Sign in: ChatGPT Codex',
     'claude-install': 'Install Claude Code', 'claude-login': 'Sign in: Claude Code',
     'copilot-install': 'Install GitHub Copilot', 'copilot-login': 'Sign in: GitHub Copilot',
+    'copilot-lsinstall': 'Install Copilot completions',
   };
   let label = open === 'alias' ? target : open === 'setup' ? SETUP_LABELS[target] ?? 'AI setup' : 'Local';
   let remote: string | undefined = open === 'alias' ? `alias:${target}` : undefined;

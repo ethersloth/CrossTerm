@@ -696,3 +696,6 @@ select option, select optgroup { background: var(--panel); color: var(--ink); }
 .note.bad { border-left-color: var(--bad); color: var(--bad); }
 details.advanced { margin: 8px 0; }
 details.advanced > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+.acct.wide { grid-column: 1 / -1; }
+.device-code { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px dashed var(--accent); border-radius: var(--radius); background: var(--bg); }
+.device-code b { font-size: 20px; letter-spacing: 3px; color: var(--accent); font-family: var(--mono); user-select: all; }

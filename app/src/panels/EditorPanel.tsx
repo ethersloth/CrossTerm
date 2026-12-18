@@ -86,7 +86,9 @@ export function closeFile(key: string) {
     return;
   }
   pendingClose = null;
-  models.get(key)?.dispose();
+  const m = models.get(key);
+  if (m) backend.copilotClosed(m.uri.toString()).catch(() => {});
+  m?.dispose();
   models.delete(key);
   setState((st) => {
     const files = st.files.filter((x) => x.key !== key);
@@ -128,6 +130,50 @@ function setCompletion(st: typeof completionState, err = '') {
   completionSubs.forEach((f) => f());
 }
 
+// GitHub Copilot through its language server (the engine VS Code uses).
+async function copilotItems(model: monaco.editor.ITextModel, position: monaco.Position, explicit: boolean, token: monaco.CancellationToken) {
+  // Short pause so a burst of keystrokes makes one request.
+  await new Promise((r) => setTimeout(r, explicit ? 0 : 250));
+  if (token.isCancellationRequested) return { items: [] };
+  const opts = model.getOptions();
+  setCompletion('asking');
+  try {
+    const r = await backend.copilotComplete({
+      uri: model.uri.toString(),
+      languageId: model.getLanguageId(),
+      text: model.getValue(),
+      line: position.lineNumber - 1,
+      character: position.column - 1,
+      tabSize: opts.tabSize,
+      insertSpaces: opts.insertSpaces,
+      explicit,
+    });
+    setCompletion('idle');
+    if (token.isCancellationRequested) return { items: [] };
+    return {
+      items: (r.items ?? []).map((it) => {
+        const text = typeof it.insertText === 'string' ? it.insertText : it.insertText.value;
+        const range = it.range
+          ? new monaco.Range(it.range.start.line + 1, it.range.start.character + 1, it.range.end.line + 1, it.range.end.character + 1)
+          : undefined;
+        return {
+          insertText: text.replace(/\r\n/g, '\n'),
+          range,
+          command: it.command ? { id: 'ct.copilotAccepted', title: 'Copilot', arguments: [it.command] } : undefined,
+        };
+      }),
+      suppressSuggestions: true,
+    };
+  } catch (e) {
+    setCompletion('error', errText(e));
+    return { items: [] };
+  }
+}
+
+monaco.editor.registerCommand('ct.copilotAccepted', (_accessor, command: unknown) => {
+  backend.copilotAccepted(command).catch(() => {});
+});
+
 monaco.languages.registerInlineCompletionsProvider('*', {
   async provideInlineCompletions(model, position, context, token) {
     const s = getState();
@@ -136,7 +182,9 @@ monaco.languages.registerInlineCompletionsProvider('*', {
     if (!cfg || cfg.provider === 'off' || !f || SENSITIVE.test(f.path)) return { items: [] };
     const explicit = context.triggerKind === monaco.languages.InlineCompletionTriggerKind.Explicit;
     // CLI providers are slow: only on request (Alt+\). HTTP endpoints can be automatic.
-    if (!explicit && (cfg.provider !== 'openai' || !cfg.auto)) return { items: [] };
+    // CLI providers are slow: only on request. Copilot and HTTP endpoints can be automatic.
+    if (!explicit && (!['openai', 'copilot'].includes(cfg.provider) || !cfg.auto)) return { items: [] };
+    if (cfg.provider === 'copilot') return copilotItems(model, position, explicit, token);
     if (!explicit) {
       await new Promise((r) => setTimeout(r, 650));
       if (token.isCancellationRequested) return { items: [] };
@@ -177,11 +225,14 @@ function CompletionStatus() {
   const c = settings?.completion;
   if (!c || c.provider === 'off')
     return <a onClick={() => setState({ dialog: { kind: 'settings' } })}>Inline completion off · Settings</a>;
-  const name = c.provider === 'openai' ? `${c.model || 'model?'} @ ${c.baseUrl.replace(/^https?:\/\//, '').split('/')[0]}` : c.provider === 'claude' ? 'Claude Code' : 'Codex';
+  const name =
+    c.provider === 'openai'
+      ? `${c.model || 'model?'} @ ${c.baseUrl.replace(/^https?:\/\//, '').split('/')[0]}`
+      : c.provider === 'claude' ? 'Claude Code' : c.provider === 'copilot' ? 'GitHub Copilot' : 'Codex';
   return (
     <span title={completionError}>
       {completionState === 'asking' ? 'Thinking… ' : completionState === 'error' ? `Completion failed: ${completionError.slice(0, 80)} · ` : ''}
-      {name} · {c.provider === 'openai' && c.auto ? 'as you type' : <><span className="key">Alt</span>+<span className="key">{'\\'}</span> to ask</>}
+      {name} · {(c.provider === 'openai' || c.provider === 'copilot') && c.auto ? 'as you type' : <><span className="key">Alt</span>+<span className="key">{'\\'}</span> to ask</>}
     </span>
   );
 }

@@ -73,7 +73,7 @@ pub fn ct_settings_get(st: State<AppState>) -> Settings {
 #[tauri::command]
 pub fn ct_settings_set(app: AppHandle, st: State<AppState>, settings: Settings) -> Res<Settings> {
     let c = &settings.completion;
-    if !["off", "openai", "claude", "codex"].contains(&c.provider.as_str()) {
+    if !["off", "openai", "claude", "codex", "copilot"].contains(&c.provider.as_str()) {
         return Err("unknown completion provider".into());
     }
     if c.provider == "openai" {

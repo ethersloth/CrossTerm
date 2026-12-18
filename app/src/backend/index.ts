@@ -136,7 +136,7 @@ export interface AiProvider {
 
 export interface Settings {
   projectRoot: string | null;
-  completion: { provider: 'off' | 'openai' | 'claude' | 'codex'; baseUrl: string; model: string; auto: boolean };
+  completion: { provider: 'off' | 'openai' | 'claude' | 'codex' | 'copilot'; baseUrl: string; model: string; auto: boolean };
   chatModel: string;
   downloadDir: string | null;
   logDir: string | null;
@@ -181,6 +181,38 @@ export interface AiAccount {
   package: string;
   version: string | null;
   signedIn: boolean | null;
+}
+
+export interface CopilotStatus {
+  installed: boolean;
+  running: boolean;
+  /** NotInstalled | Starting | Normal | Error (not signed in) | Warning | Inactive | Stopped */
+  kind: string;
+  message: string;
+}
+
+export interface CopilotSignIn {
+  userCode: string | null;
+  verificationUri: string | null;
+  signedIn: boolean;
+  user: string | null;
+}
+
+export interface CopilotCompleteReq {
+  uri: string;
+  languageId: string;
+  text: string;
+  line: number;
+  character: number;
+  tabSize: number;
+  insertSpaces: boolean;
+  explicit: boolean;
+}
+
+export interface CopilotItem {
+  insertText: string | { value: string };
+  range?: { start: { line: number; character: number }; end: { line: number; character: number } };
+  command?: unknown;
 }
 
 export interface AiAccounts {
@@ -250,6 +282,14 @@ export const backend = {
 
   aiProviders: () => invoke<AiProvider[]>('ct_ai_providers'),
   aiAccounts: () => invoke<AiAccounts>('ct_ai_accounts'),
+  copilotStatus: () => invoke<CopilotStatus>('ct_copilot_status'),
+  copilotSignIn: () => invoke<CopilotSignIn>('ct_copilot_sign_in'),
+  copilotFinishSignIn: () => invoke<void>('ct_copilot_finish_sign_in'),
+  copilotSignOut: () => invoke<void>('ct_copilot_sign_out'),
+  copilotComplete: (req: CopilotCompleteReq) => invoke<{ items?: CopilotItem[] }>('ct_copilot_complete', { req }),
+  copilotAccepted: (command: unknown) => invoke<void>('ct_copilot_accepted', { command }),
+  copilotClosed: (uri: string) => invoke<void>('ct_copilot_closed', { uri }),
+  onCopilotStatus: (f: (s: CopilotStatus) => void) => listen<CopilotStatus>('copilot-status', (e) => f(e.payload)),
   aiModels: () => invoke<string[]>('ct_ai_models'),
   aiTest: () => invoke<string>('ct_ai_test'),
   aiAsk: (rid: string, provider: string, prompt: string) => invoke<void>('ct_ai_ask', { rid, provider, prompt }),

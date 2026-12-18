@@ -63,8 +63,10 @@ network request and child process lives in `src-tauri/src/`:
   tools only), Copilot CLI (shell and write tools denied), or an
   OpenAI-compatible endpoint (http only for local/private hosts). The context box
   shows exactly what is sent; terminal output is never sent.
-- **Inline completion** in the editor: an OpenAI-compatible endpoint as you type
-  (opt-in), or any provider on Alt+\. Tab accepts, Esc dismisses. Files such as
+- **Inline completion** in the editor: GitHub Copilot as you type (through
+  GitHub's Copilot language server, the engine VS Code uses; install and a
+  one-time GitHub device sign-in are in AI accounts), an OpenAI-compatible
+  endpoint as you type (opt-in), or any provider on Alt+\. Tab accepts, Esc dismisses. Files such as
   `.env`, keys and `known_hosts` never get completions.
 - **Media**: play/pause/next for desktop players over MPRIS (Spotify, browsers,
   …) and a local music player with a spectrum visualiser.

@@ -3,6 +3,7 @@
 //! state and helpers; features live in the submodules.
 
 mod ai;
+mod copilot;
 mod files;
 mod media;
 mod profiles;
@@ -284,6 +285,13 @@ pub fn run() {
             ai::ct_ai_complete,
             ai::ct_ai_set_key,
             ai::ct_ai_accounts,
+            copilot::ct_copilot_status,
+            copilot::ct_copilot_sign_in,
+            copilot::ct_copilot_finish_sign_in,
+            copilot::ct_copilot_sign_out,
+            copilot::ct_copilot_complete,
+            copilot::ct_copilot_accepted,
+            copilot::ct_copilot_closed,
             ai::ct_ai_models,
             ai::ct_ai_test,
             media::ct_media_players,
@@ -293,6 +301,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 sessions::close_all(&window.state::<AppState>());
+                copilot::shutdown();
             }
         })
         .run(tauri::generate_context!())
