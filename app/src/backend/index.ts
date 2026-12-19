@@ -312,6 +312,8 @@ export const backend = {
   },
   resize: (sid: string, cols: number, rows: number) => invoke<void>('ct_session_resize', { sid, cols, rows }),
   close: (sid: string) => invoke<void>('ct_session_close', { sid }),
+  /** Local shells only: their working directory, from the system. */
+  sessionCwd: (sid: string) => invoke<string | null>('ct_session_cwd', { sid }),
   serialSignal: (sid: string, signal: 'dtr' | 'rts' | 'break', on: boolean) =>
     invoke<void>('ct_serial_signal', { sid, signal, on }),
   zmodemSend: (sid: string, files: string[]) => invoke<void>('ct_zmodem_send', { sid, files }),

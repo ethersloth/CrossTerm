@@ -39,7 +39,7 @@ export function TerminalHost() {
 export function EnvBadge({ s }: { s: Session | null | undefined }) {
   // Select primitives: a fresh object per read would make useSyncExternalStore loop.
   const label = useStore((st) => (s ? sessionBadge(st, s)?.label ?? '' : ''));
-  const color = useStore((st) => (s ? sessionBadge(st, s)?.color ?? '' : ''));
+  const color = useStore((st) => (s ? (sessionBadge(st, s) ? connColour(st, colourKeyForSession(s)) : '') : ''));
   if (!label) return null;
   const b = { label, color };
   return (

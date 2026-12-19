@@ -41,13 +41,96 @@ function editorThemeId(s: ReturnType<typeof getState>) {
 const models = new Map<string, monaco.editor.ITextModel>();
 let editor: monaco.editor.IStandaloneCodeEditor | null = null;
 
-export function getEditorSelection(): { path: string; text: string } | null {
+/**
+ * The selection in the active document. `mark` follows that range through
+ * later edits, so a proposed replacement lands on the code that was asked about.
+ */
+export function getEditorSelection(): { path: string; text: string; key: string; mark: string } | null {
   const s = getState();
   if (!editor || !s.activeFile) return null;
   const sel = editor.getSelection();
   const model = editor.getModel();
   if (!sel || !model || sel.isEmpty()) return null;
-  return { path: displayPath(s.files.find((f) => f.key === s.activeFile)), text: model.getValueInRange(sel) };
+  const [mark] = model.deltaDecorations([], [{ range: sel, options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
+  return { path: displayPath(s.files.find((f) => f.key === s.activeFile)), text: model.getValueInRange(sel), key: s.activeFile, mark };
+}
+
+/**
+ * Opens a review of an AI-proposed change to one document (identified by its
+ * key, fixed when the question was asked). `selectionMark` replaces only the
+ * selected code; otherwise `text` is the whole new file. Nothing changes until
+ * the user applies it, and applying only edits the buffer: saving still goes
+ * through the usual checks to the document's own device.
+ */
+export function proposeEdit(key: string, text: string, selectionMark?: string): string | null {
+  const f = getState().files.find((x) => x.key === key);
+  const model = models.get(key);
+  if (!f || !model) return 'That file is no longer open.';
+  let proposed = text.endsWith('\n') || !model.getValue().endsWith('\n') ? text : text + '\n';
+  if (selectionMark) {
+    const r = model.getDecorationRange(selectionMark);
+    if (!r) return 'The selected code is gone from the file.';
+    const start = model.getOffsetAt(r.getStartPosition());
+    const end = model.getOffsetAt(r.getEndPosition());
+    const all = model.getValue();
+    proposed = all.slice(0, start) + text + all.slice(end);
+  }
+  if (proposed === model.getValue()) return 'The proposed text is the same as the file.';
+  setState({ review: { key, proposed, source: selectionMark ? 'selection' : 'file' }, activeFile: key });
+  return null;
+}
+
+/** Side-by-side review of a proposed change: current buffer on the left, proposal on the right. */
+function Review() {
+  const review = useStore((s) => s.review);
+  const f = useStore((s) => (s.review ? s.files.find((x) => x.key === s.review!.key) : undefined));
+  const colour = useStore((st) => (f?.remote ? connColour(st, f.remote.target) : ''));
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const model = review && models.get(review.key);
+    if (!review || !model || !host.current) return;
+    const original = monaco.editor.createModel(model.getValue(), model.getLanguageId());
+    const modified = monaco.editor.createModel(review.proposed, model.getLanguageId());
+    const diff = monaco.editor.createDiffEditor(host.current, {
+      readOnly: true,
+      originalEditable: false,
+      automaticLayout: true,
+      renderSideBySide: (host.current.clientWidth || 0) > 700,
+      minimap: { enabled: false },
+      fontFamily: fontStack(getState().appearance.type.editorFont),
+      fontSize: getState().appearance.type.editorSize,
+    });
+    diff.setModel({ original, modified });
+    return () => {
+      diff.dispose();
+      original.dispose();
+      modified.dispose();
+    };
+  }, [review]);
+  if (!review || !f) return null;
+  const close = () => setState({ review: null });
+  const apply = () => {
+    const model = models.get(review.key);
+    if (!model) return close();
+    // One undoable edit; Ctrl+Z restores the previous text.
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: review.proposed }], () => null);
+    close();
+    notify(`Applied to ${displayPath(f)} in the editor. Not saved yet: Ctrl+S saves${f.remote ? ` to ${f.remote.label} (${f.remote.host})` : ''}.`, 'info');
+  };
+  return (
+    <div className="review">
+      <div className={`review-head ${f.remote ? 'sess-mark' : ''}`} style={sessStyle(colour)}>
+        <span>AI-proposed change to {review.source === 'selection' ? 'the selected code in ' : ''}</span>
+        {f.remote ? <span className="sess-label">{f.remote.label}</span> : <span className="chip accent">This computer</span>}
+        <b>{f.path}</b>
+        {f.remote && <span className="muted">{f.remote.host}</span>}
+        <span className="spacer" />
+        <button className="btn tiny primary" onClick={apply}>Apply to editor (not saved)</button>
+        <button className="btn tiny" onClick={close}>Discard</button>
+      </div>
+      <div className="review-diff" ref={host} />
+    </div>
+  );
 }
 
 export function displayPath(f?: OpenFile | null) {
@@ -79,11 +162,28 @@ function addModel(file: OpenFile, content: string, uri: monaco.Uri) {
   setState((st) => ({ files: [...st.files, file], activeFile: file.key }));
 }
 
-export async function openFile(path: string) {
+/**
+ * One open per document at a time: a double-click (or a click during a slow
+ * read) joins the read already under way instead of adding the file twice.
+ */
+const opening = new Map<string, Promise<void>>();
+function once(key: string, fn: () => Promise<void>) {
+  const busy = opening.get(key);
+  if (busy) return busy;
+  const p = fn().finally(() => opening.delete(key));
+  opening.set(key, p);
+  return p;
+}
+
+export function openFile(path: string) {
   if (getState().files.some((f) => f.key === path)) {
     setState({ activeFile: path });
-    return;
+    return Promise.resolve();
   }
+  return once(path, () => openLocal(path));
+}
+
+async function openLocal(path: string) {
   const { content, mtimeMs, readOnly } = await backend.readFile(path);
   addModel({ key: path, path, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-local:///${encodeURI(path)}`));
 }
@@ -93,12 +193,16 @@ export async function openFile(path: string) {
  * (target), the session it came from and the machine that answered; the same
  * path on two devices is two separate documents.
  */
-export async function openRemoteFile(target: string, _label: string, path: string) {
+export function openRemoteFile(target: string, _label: string, path: string) {
   const key = `${target}::${path}`;
   if (getState().files.some((f) => f.key === key)) {
     selectFile(key);
-    return;
+    return Promise.resolve();
   }
+  return once(key, () => openRemote(target, key, path));
+}
+
+async function openRemote(target: string, key: string, path: string) {
   const { content, mtimeMs, readOnly, identity } = await backend.remoteRead(target, path);
   const st = getState();
   const label = targetLabel(st, target);
@@ -542,6 +646,7 @@ export function EditorPanel() {
   const size = useStore((s) => s.appearance.type.editorSize);
   const host = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
+  const reviewing = useStore((s) => !!s.review);
 
   useEffect(() => {
     if (!host.current) return;
@@ -610,7 +715,8 @@ export function EditorPanel() {
       )}
       {active && <Crumbs f={active} />}
       {active && <DocBar f={active} />}
-      <div className="editor-host" ref={host} style={{ display: active ? 'block' : 'none' }} />
+      <Review />
+      <div className="editor-host" ref={host} style={{ display: active && !reviewing ? 'block' : 'none' }} />
       {!active && <div style={{ flex: 1, minHeight: 0 }}><Launcher /></div>}
       {active && (
         <div className="hintbar">

@@ -57,7 +57,7 @@ network request and child process lives in `src-tauri/src/`:
   Each connection keeps its own folder, selection and scroll position.
 - **Session identity** (see [docs/SESSIONS.md](docs/SESSIONS.md)): every open
   connection gets an accent colour from the current theme (or the profile's own
-  colour), shown as a thin mark next to its name on terminal tabs, editor tabs
+  colour, unless another open connection already shows one like it), shown as a thin mark next to its name on terminal tabs, editor tabs
   (`[GregDebNas] config.json`), the connection list, the Remote header,
   breadcrumbs, the title bar and the AI assistant. A remote document always
   saves to the connection it came from, never to the selected terminal; the
@@ -115,9 +115,16 @@ network request and child process lives in `src-tauri/src/`:
   OpenAI-compatible endpoint (http only for local/private hosts). The context box
   shows exactly what is sent; terminal output is never sent. The assistant shows
   the terminal, the open file and the Remote browser target separately (and warns
-  when they are on different machines). Each answer keeps the target it was asked
-  for: its command blocks offer Copy and *Insert into <that terminal>* (typed
-  without Enter); sending to another terminal takes a second, explicit click.
+  when they are on different machines), and the terminal's folder: read from the
+  system for local shells, or as reported by the remote shell (OSC 7 or a
+  `user@host: dir` title; otherwise "unknown"). Each answer keeps the target it
+  was asked for. Command blocks offer Copy, *Insert into <that terminal>* (typed
+  without Enter) and *Run…*, which first shows the terminal, host, folder and
+  command and runs only when you confirm. Sending to another terminal takes an
+  explicit switch. Proposed file changes (whole file, or only the selected code)
+  open as a diff in the editor; *Apply* changes the editor buffer only (one
+  Ctrl+Z undoes it), and saving still goes through the device checks above. The
+  assistant itself never runs commands or writes files.
 - **Inline completion** in the editor: GitHub Copilot as you type (through
   GitHub's Copilot language server, the engine VS Code uses; install and a
   one-time GitHub device sign-in are in AI accounts), an OpenAI-compatible

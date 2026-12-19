@@ -562,7 +562,7 @@ input[type='color'] { width: 44px; height: 26px; background: transparent; border
 /* project / remote / commands */
 .tree-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; }
 .tree-toolbar .path { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.tree-toolbar select { min-height: 22px; padding: 0 4px; font-size: 12px; }
+.tree-toolbar select { min-height: 22px; padding: 0 22px 0 4px; font-size: 12px; }
 .remote-path { display: flex; gap: 6px; margin-bottom: 6px; }
 .remote-path input { flex: 1; min-width: 0; font-size: 12px; min-height: 24px; }
 .cmd-row { display: flex; align-items: center; gap: 6px; padding: 5px 4px; border-bottom: 1px solid var(--line); }
@@ -977,7 +977,7 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 /* remote file browser */
 .remote-browser { display: flex; flex-direction: column; overflow: hidden; }
 .remote-head { display: flex; align-items: center; gap: 7px; padding: 3px 6px; margin-bottom: 6px; box-shadow: inset 3px 0 var(--sess, var(--accent)); font-size: 12px; min-width: 0; }
-.remote-head select { min-width: 0; max-width: 55%; color: var(--sess, var(--ink)); font-weight: 600; min-height: 22px; padding: 0 4px; font-size: 12px; }
+.remote-head select { min-width: 0; max-width: 55%; color: var(--sess, var(--ink)); font-weight: 600; min-height: 22px; padding: 0 22px 0 4px; font-size: 12px; }
 .remote-head .remote-host { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.follow { cursor: pointer; background: transparent; }
 .chip.follow.on { color: var(--accent); border-color: var(--accent); }
@@ -1007,3 +1007,13 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .code-block pre { margin-bottom: 4px; }
 .code-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; }
 .code-actions .muted { color: var(--muted); }
+
+/* AI change review */
+.review { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.review-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; font-size: 12px; border-bottom: 1px solid var(--frame-dim); background: var(--panel-raised); box-shadow: inset 3px 0 var(--sess, var(--accent)); }
+.review-head .muted { color: var(--muted); }
+.review-diff { flex: 1; min-height: 0; }
+.run-confirm { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--warn); border-radius: var(--radius); font-size: 12px; background: var(--panel-raised); }
+.run-confirm .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.run-confirm code { color: var(--ink); overflow-wrap: anywhere; }
+.ai-targets .cwd { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }

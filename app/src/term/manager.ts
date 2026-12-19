@@ -10,6 +10,7 @@ import { withAlpha } from '../theme/colour';
 import { crtLevels, fontStack } from '../theme/appearance';
 import { backend } from '../backend';
 import { playEvent } from '../sound/sounds';
+import { cwdFromTitle } from '../util/parse';
 import { errText, getState, notify, sessionProfile, sessionTheme, setState, updateSession, type Session, type Theme } from '../store';
 
 export const xtermTheme = (id: Theme) => themeById(id).term;
@@ -285,6 +286,23 @@ export function ensureTerminal(s: Session) {
     if (e.state === 'done') notify(`ZModem transfer finished${e.detail ? `: ${e.detail.split('\n')[0]}` : ''}`, 'info');
     if (e.state === 'failed') notify(`ZModem transfer failed: ${e.detail.split('\n').slice(-1)[0] || 'see terminal'}`);
   });
+  // Shells that say where they are: OSC 7 (file://host/path) or the common
+  // `user@host: dir` window title (Fedora, Debian, Ubuntu defaults).
+  const osc7 = term.parser.registerOscHandler(7, (data) => {
+    const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
+    if (m) {
+      try {
+        reportCwd(s.sid, decodeURIComponent(m[1]));
+      } catch {
+        /* malformed */
+      }
+    }
+    return false;
+  });
+  const title = term.onTitleChange((t) => {
+    const p = cwdFromTitle(t);
+    if (p) reportCwd(s.sid, p);
+  });
   const input = term.onData((d) => {
     if (getState().sessions.find((x) => x.sid === s.sid)?.state === 'connected') sendToSession(s.sid, d);
   });
@@ -292,7 +310,7 @@ export function ensureTerminal(s: Session) {
   const resize = term.onResize(({ cols, rows }) => backend.resize(s.sid, cols, rows).catch(() => {}));
   l.dispose = () => {
     l.ghost?.();
-    offData(); offBin(); offExit(); offXfer(); input.dispose(); bell.dispose(); resize.dispose(); term.dispose(); el.remove();
+    offData(); offBin(); offExit(); offXfer(); osc7.dispose(); title.dispose(); input.dispose(); bell.dispose(); resize.dispose(); term.dispose(); el.remove();
     clearTimeout(l.rxTimer);
   };
 
@@ -373,4 +391,21 @@ export function tabTitle(s: Session) {
   if (s.kind === 'serial') return `Serial: ${s.label}`;
   if (s.open === 'setup') return s.label;
   return s.label === 'Local' ? 'Local: workstation' : `Local: ${s.label}`;
+}
+
+function reportCwd(sid: string, path: string) {
+  const s = getState().sessions.find((x) => x.sid === sid);
+  if (!s || s.kind === 'serial' || s.cwd?.path === path) return;
+  // Local shells are read from the system instead (exact).
+  if (s.kind === 'local') return;
+  updateSession(sid, { cwd: { path, how: 'shell' } });
+}
+
+/** Re-reads a local shell's folder from the system; SSH folders come from the shell's own reports. */
+export async function refreshCwd(sid: string) {
+  const s = getState().sessions.find((x) => x.sid === sid);
+  if (!s || s.kind !== 'local' || s.state !== 'connected') return s?.cwd ?? null;
+  const path = await backend.sessionCwd(sid).catch(() => null);
+  if (path && path !== s.cwd?.path) updateSession(sid, { cwd: { path, how: 'system' } });
+  return path ? { path, how: 'system' as const } : null;
 }

@@ -54,6 +54,27 @@
   Insert into <that terminal> (typed, never run); using another terminal needs
   a second click that names both.
 
+### Later in this release
+- AI assistant: proposed file changes. An answer's ```` ```file ```` block (whole
+  new file) or ```` ```selection ```` block (replacement for the code selected when
+  asking) opens as a diff over the editor, labelled with the document's device.
+  *Apply to editor* changes only the buffer (one undo step); Ctrl+S saves to the
+  document's own device with the usual checks. The selection is tracked, so
+  edits made meanwhile do not misplace it.
+- AI assistant: *Run…* on command blocks. It shows the terminal, host, folder
+  and exact command first; nothing runs without the second click. Switching an
+  answer to another terminal is a separate, explicit step.
+- Terminal folder: local shells are read from the system (Linux); SSH shells
+  are taken from OSC 7 or a `user@host: dir` window title. Shown in the AI panel
+  and sent with questions ("unknown" when the shell reports nothing).
+- Session colours: open connections never share a colour at a glance. A profile
+  colour is kept unless an earlier open connection already shows a similar one;
+  then that connection takes the theme colour furthest from those in use (the
+  profile row's swatch shows the colour in use, with a note).
+- Fixes: opening the same file twice at once (double-click) no longer fails
+  with "model already exists"; the AI panel stays at the bottom when switching
+  terminals; the connection picker's arrow no longer covers its text.
+
 ### Tests
 - `npm run check:session`: session colours on all 26 themes (3:1 on the panel,
   first four clearly apart).

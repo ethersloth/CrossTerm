@@ -4,7 +4,8 @@
 // theme's status colours. Run: npm run check:session
 import { contrast } from '../src/theme/colour';
 import { THEMES } from '../src/theme/themes';
-import { colourDistance, sessionPalette, SESSION_SLOTS } from '../src/theme/sessionColors';
+import { colourDistance, DISTINCT, resolveColours, sessionPalette, SESSION_SLOTS } from '../src/theme/sessionColors';
+import { cwdFromTitle, splitAnswer } from '../src/util/parse';
 
 let failures = 0;
 let worst = Infinity;
@@ -24,6 +25,43 @@ for (const t of THEMES) {
     }
 }
 console.log(`${THEMES.length} themes, closest pair among the first four slots: ${worst.toFixed(0)}`);
+
+// Overlapping colours: four connections, two set to the same red, one to a
+// near-identical red, and one taking a theme slot that matches it. All four
+// must come out clearly different on every theme; the first keeps its colour.
+let worstMix = Infinity;
+for (const t of THEMES) {
+  const p = sessionPalette(t.ui);
+  const own: Record<string, string> = { a: '#e05050', b: '#e05050', c: '#e25552', d: '' };
+  const slots: Record<string, number> = { a: 0, b: 0, c: 0, d: 0 };
+  const r = resolveColours(['a', 'b', 'c', 'd'], (k) => own[k], p, (k) => slots[k]);
+  const cs = [...r.values()];
+  if (r.get('a') !== '#e05050') { failures++; console.log(`  FAIL ${t.id}: first connection lost its own colour`); }
+  for (let i = 0; i < cs.length; i++)
+    for (let j = i + 1; j < cs.length; j++) {
+      const d = colourDistance(cs[i], cs[j]);
+      worstMix = Math.min(worstMix, d);
+      if (d < DISTINCT * 0.75) { failures++; console.log(`  FAIL ${t.id}: overlapping colours ${cs[i]} ${cs[j]} (${d.toFixed(0)})`); }
+    }
+  // Distinct own colours are kept as they are.
+  const keep = resolveColours(['x', 'y'], (k) => (k === 'x' ? '#e05050' : '#3070e0'), p, () => 0);
+  if (keep.get('x') !== '#e05050' || keep.get('y') !== '#3070e0') { failures++; console.log(`  FAIL ${t.id}: distinct profile colours were changed`); }
+}
+console.log(`overlapping profile colours: closest pair after resolving ${worstMix.toFixed(0)}`);
+
+// Shell-reported folders and answer blocks.
+const eq = (a: unknown, b: unknown, what: string) => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) { failures++; console.log(`  FAIL ${what}: ${JSON.stringify(a)} ≠ ${JSON.stringify(b)}`); }
+};
+eq(cwdFromTitle('greg@plc-b: ~/app'), '~/app', 'title with ~');
+eq(cwdFromTitle('root@ram-9931:/etc/config'), '/etc/config', 'title with /');
+eq(cwdFromTitle('vim notes.txt'), null, 'non-shell title');
+eq(cwdFromTitle('htop'), null, 'program title');
+const parts = splitAnswer('Do this:\n```sh\nls -la\n```\nthen\n```file\na=1\n```');
+eq(parts.map((x) => x.lang ?? 'text'), ['text', 'sh', 'text', 'file'], 'answer block kinds');
+eq(parts[3].code, 'a=1', 'file block body');
+eq(splitAnswer('```selection\nx\n').at(-1), { code: 'x', lang: 'selection' }, 'unterminated block while streaming');
+eq(splitAnswer('no code'), [{ text: 'no code' }], 'plain answer');
 if (failures) {
   console.log(`${failures} problem(s)`);
   process.exit(1);

@@ -46,4 +46,43 @@ export function colourDistance(a: string, b: string) {
   return Math.sqrt((2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db);
 }
 
+/** Colours closer than this (redmean distance) count as the same at a glance. */
+export const DISTINCT = 120;
+
+/**
+ * Colours for every open connection at once, oldest first, so each stays
+ * different from the ones already shown: a profile's own colour is used unless
+ * an earlier open connection already looks the same (two profiles both set to
+ * red, or one matching a theme colour in use); then it, like connections
+ * without a colour, takes the theme slot that is furthest from those in use.
+ */
+export function resolveColours(keys: string[], own: (k: string) => string, palette: string[], slot: (k: string) => number) {
+  const out = new Map<string, string>();
+  const used: string[] = [];
+  const far = (c: string) => used.every((u) => colourDistance(u, c) >= DISTINCT);
+  for (const k of keys) {
+    let c = own(k);
+    if (!c || !far(c)) {
+      const pref = palette[slot(k)];
+      if (far(pref)) c = pref;
+      else {
+        // The slot nearest to "furthest from everything in use".
+        let best = pref;
+        let bestD = -1;
+        for (const p of palette) {
+          const d = Math.min(...used.map((u) => colourDistance(u, p)));
+          if (d > bestD) {
+            bestD = d;
+            best = p;
+          }
+        }
+        c = best;
+      }
+    }
+    out.set(k, c);
+    used.push(c);
+  }
+  return out;
+}
+
 export { contrast };

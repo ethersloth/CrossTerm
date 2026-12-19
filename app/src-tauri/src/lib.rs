@@ -303,6 +303,7 @@ pub fn run() {
             sessions::ct_session_write_bytes,
             sessions::ct_session_resize,
             sessions::ct_session_close,
+            sessions::ct_session_cwd,
             sessions::ct_serial_signal,
             sessions::ct_zmodem_send,
             sessions::ct_zmodem_cancel,

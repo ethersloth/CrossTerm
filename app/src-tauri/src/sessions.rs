@@ -565,6 +565,25 @@ fn kill_session(s: &mut Session) {
     }
 }
 
+/// Working directory of a local shell, read from the system (Linux /proc).
+/// None for SSH and serial sessions: there the local process is `ssh`, and the
+/// remote folder is only known when the remote shell reports it.
+#[tauri::command]
+pub fn ct_session_cwd(st: State<AppState>, sid: String) -> Option<String> {
+    let map = st.sessions.lock().unwrap();
+    let s = map.get(&sid)?;
+    if s.ssh.is_some() {
+        return None;
+    }
+    match &s.backing {
+        Backing::Pty { child, .. } => {
+            let pid = child.process_id()?;
+            std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.display().to_string())
+        }
+        _ => None,
+    }
+}
+
 #[tauri::command]
 pub fn ct_session_close(st: State<AppState>, sid: String) {
     // Serial sessions have no child to reap; dropping the port ends the reader.

@@ -35,6 +35,9 @@ function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
   const selected = useStore((s) => s.selectedConn === 'profile:' + p.id);
   // Colour marks a connection that is open somewhere (terminal or documents).
   const colour = useStore((s) => (s.sessions.some((x) => x.profileId === p.id) || s.files.some((f) => f.remote?.target === p.id) ? connColour(s, p.id) : ''));
+  // While open, the profile colour can give way to keep connections apart.
+  const shown = colour || p.color;
+  const moved = p.color && colour && colour.toLowerCase() !== p.color.toLowerCase() ? ' (shown in another colour while open: another open connection already uses one like it)' : '';
   const detail =
     p.kind === 'ssh'
       ? `${p.ssh.user ? p.ssh.user + '@' : ''}${p.ssh.host}${p.ssh.port && p.ssh.port !== 22 ? ':' + p.ssh.port : ''}`
@@ -52,9 +55,9 @@ function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
       {p.kind === 'serial' ? <IconSerial /> : p.kind === 'local' ? <IconMonitor /> : <span className={`dot ${live ? '' : 'off'}`} />}
       <span className="label">{p.name}</span>
       {p.appearance?.label && (
-        <span className="env-badge" style={p.color ? ({ '--badge': p.color } as React.CSSProperties) : undefined} title="Connection label">{p.appearance.label}</span>
+        <span className="env-badge" style={shown ? ({ '--badge': shown } as React.CSSProperties) : undefined} title={`Connection label${moved}`}>{p.appearance.label}</span>
       )}
-      {p.color && !p.appearance?.label && <span className="swatch" style={{ background: p.color }} />}
+      {p.color && !p.appearance?.label && <span className="swatch" style={{ background: shown }} title={`Profile colour${moved}`} />}
       <span className="row-actions">
         <button className="iconbtn tiny" title="Connect" onClick={(e) => { e.stopPropagation(); connect('profile', p.id); }}><IconPlay /></button>
         <button className="iconbtn tiny" title="Edit profile" onClick={(e) => { e.stopPropagation(); setState({ dialog: { kind: 'profile', profile: structuredClone(p) } }); }}><IconGear /></button>

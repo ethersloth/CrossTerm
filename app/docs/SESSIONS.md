@@ -43,7 +43,10 @@ key matches but the machine differs (an address reassigned, cloned images).
 
 Each open connection gets one of eight accent colours generated from the active
 theme's accent (or the profile's own colour if you set one). A connection keeps
-its colour between runs unless another open connection holds it. Colour is
+its colour between runs unless another open connection holds it. Open
+connections never look alike: if two profiles are set to the same (or a very
+similar) colour, the one opened first keeps it and the other takes the theme
+colour furthest from those in use while both are open; its profile row says so. Colour is
 always paired with the connection's name. `npm run check:session` checks every
 built-in theme.
 
@@ -63,9 +66,25 @@ the save rules are the same.
 
 ## AI assistant
 
-The assistant panel lists the terminal, file and Remote browser targets
-separately and says when the file and terminal are on different machines. Each
-answer is labelled with the target it was asked for; its command blocks can be
-copied or typed (without Enter) into that terminal. Typing into a different
-terminal needs a second click that names both. The assistant never runs
-commands or edits files.
+The assistant panel lists the terminal (with its folder), file and Remote
+browser targets separately and says when the file and terminal are on different
+machines. Each answer is labelled with the target it was asked for.
+
+| Block in the answer | Actions |
+|---|---|
+| ```` ```file ```` | *Review change to [Conn] name*: a diff of the whole file |
+| ```` ```selection ```` | *Review change to selection in…*: only the code selected when you asked (tracked through later edits) |
+| anything else | Copy · Insert into <terminal> (no Enter) · Run… (shows terminal, host, folder and command; runs on the second click) |
+
+Applying a reviewed change edits the editor buffer only; Ctrl+S then saves to
+the document's own device with the identity and conflict checks. Using another
+terminal for an answer's commands is a separate step that names both. The
+assistant never runs commands or writes files on its own.
+
+### Terminal folder
+
+| Session | Source |
+|---|---|
+| Local shell (Linux) | read from the system (`/proc/<pid>/cwd`), exact |
+| SSH | what the remote shell reports: OSC 7 (`file://host/path`, sent by many shell setups) or a `user@host: dir` window title (Debian/Ubuntu/Fedora defaults); shown with "(as reported by the shell)" |
+| Serial, or a shell that reports nothing | "unknown" |

@@ -23,6 +23,11 @@ export interface Session {
   profileId?: string;
   logging?: string | null;
   xfer?: XferEvent | null;
+  /**
+   * Working directory: `system` = read from the OS (local shells), `shell` =
+   * reported by the shell itself (OSC 7, or a `user@host: dir` window title).
+   */
+  cwd?: { path: string; how: 'system' | 'shell' };
 }
 
 /**
@@ -108,6 +113,8 @@ export interface State {
   followSession: boolean;
   rightTab: 'assistant' | 'media';
   dialog: Dialog;
+  /** An AI-proposed change waiting for review in the editor (never applied without a click). */
+  review: { key: string; proposed: string; source: string } | null;
   notice: { kind: 'error' | 'info'; text: string } | null;
 }
 
@@ -149,6 +156,7 @@ let state: State = {
   followSession: saved.followSession !== false,
   rightTab: saved.rightTab === 'media' ? 'media' : 'assistant',
   dialog: null,
+  review: null,
   notice: null,
 };
 

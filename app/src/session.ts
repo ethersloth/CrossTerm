@@ -12,7 +12,7 @@ import { backend, type RemoteOp } from './backend';
 import { errText, getState, notify, openSession, setState, subscribe, type OpenFile, type RemoteNav, type Session, type State } from './store';
 import { focusTerminal, reconnect } from './term/manager';
 import { themeById } from './theme/themes';
-import { sessionPalette, SESSION_SLOTS } from './theme/sessionColors';
+import { resolveColours, sessionPalette, SESSION_SLOTS } from './theme/sessionColors';
 
 // ---------- keys ----------
 
@@ -117,18 +117,24 @@ function slotFor(st: State, key: string) {
   return slot;
 }
 
-let paletteFor = '';
-let palette: string[] = [];
-/** Accent colour of a connection: its profile colour if set, else one from the theme's palette. */
+function paletteOf(st: State) {
+  return sessionPalette(themeById(st.theme).ui);
+}
+
+let cacheSig = '';
+let cache = new Map<string, string>();
+/** Accent colour of a connection, distinct among the open ones (see resolveColours). */
 export function connColour(st: State, key: string | null | undefined): string {
   if (!key) return '';
-  const own = st.profiles.find((p) => p.id === key)?.color;
-  if (own) return own;
-  if (paletteFor !== st.theme) {
-    palette = sessionPalette(themeById(st.theme).ui);
-    paletteFor = st.theme;
+  const own = (k: string) => st.profiles.find((p) => p.id === k)?.color ?? '';
+  const live = [...liveKeys(st)];
+  const sig = `${st.theme}|${live.join(',')}|${live.map(own).join(',')}`;
+  if (sig !== cacheSig) {
+    const palette = paletteOf(st);
+    cache = resolveColours(live, own, palette, (k) => slotFor(st, k));
+    cacheSig = sig;
   }
-  return palette[slotFor(st, key)];
+  return cache.get(key) ?? (own(key) || paletteOf(st)[slotFor(st, key)]);
 }
 
 /** Inline style carrying a connection's colour as --sess. */
