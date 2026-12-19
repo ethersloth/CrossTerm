@@ -6,6 +6,7 @@ import { applyTerminalAppearance, closeSession, ensureTerminal, focusTerminal, m
 import { CrtFx } from '../ui/CrtFx';
 import { themeById } from '../theme/themes';
 import { crtVars } from '../theme/appearance';
+import { colourKeyForSession, connColour, selectSession, sessStyle, targetHost, terminalMayFocus } from '../session';
 import { IconMonitor, IconPlus, IconSerial, IconSplit, IconTerminal, IconTrash } from '../ui/icons';
 
 export function KindIcon({ kind }: { kind: Session['kind'] }) {
@@ -74,7 +75,7 @@ export function TermView({ sid, focus }: { sid: string; focus?: boolean }) {
     let undo = () => {};
     const raf = requestAnimationFrame(() => {
       undo = mountTerminal(sid, host.current!);
-      if (focus) focusTerminal(sid);
+      if (focus && terminalMayFocus()) focusTerminal(sid);
     });
     return () => {
       cancelAnimationFrame(raf);
@@ -82,7 +83,7 @@ export function TermView({ sid, focus }: { sid: string; focus?: boolean }) {
     };
   }, [sid, exists, focus]);
   return (
-    <div className={`term-host ${themeClass}`} style={fx ? (JSON.parse(fx) as React.CSSProperties) : undefined} ref={host} onMouseDown={() => setState({ activeSid: sid })}>
+    <div className={`term-host ${themeClass}`} style={fx ? (JSON.parse(fx) as React.CSSProperties) : undefined} ref={host} onMouseDown={() => selectSession(sid)}>
       <CrtFx />
     </div>
   );
@@ -139,10 +140,22 @@ function SessionStateBar({ s }: { s: Session }) {
   );
 }
 
+/** A session's connection colour (empty for local shells). */
+export function useSessColour(s: Session | null | undefined) {
+  return useStore((st) => (s ? connColour(st, colourKeyForSession(s)) : ''));
+}
+
 function SessionTab({ s, active }: { s: Session; active: boolean }) {
   const themeClass = useSessionThemeClass(s);
+  const colour = useSessColour(s);
+  const host = useStore((st) => (s.remote ? targetHost(st, s.remote) : ''));
   return (
-    <div className={`tab ${active ? 'active' : ''} ${themeClass}`} onClick={() => setState({ activeSid: s.sid })} title={s.error ?? tabTitle(s)}>
+    <div
+      className={`tab ${active ? 'active' : ''} ${themeClass} ${colour ? 'sess-mark' : ''}`}
+      style={sessStyle(colour)}
+      onClick={() => selectSession(s.sid)}
+      title={s.error ?? `${tabTitle(s)}${host ? ` · ${host}` : ''} · ${s.state}`}
+    >
       <span className={`dot ${dotClass(s)}`} />
       <span>{tabTitle(s)}</span>
       <EnvBadge s={s} />
@@ -236,6 +249,13 @@ export function CommandCenter() {
   const grid = useStore((s) => s.grid);
   const sessions = useStore((s) => s.sessions);
   const activeSid = useStore((s) => s.activeSid);
+  // Connection colour per cell (a string so unrelated changes don't redraw the grid).
+  const colours: string[] = JSON.parse(
+    useStore((st) => JSON.stringify(st.grid.map((sid) => {
+      const x = st.sessions.find((y) => y.sid === sid);
+      return x ? connColour(st, colourKeyForSession(x)) : '';
+    }))),
+  );
   // Cells drop sessions that have since been closed.
   useEffect(() => {
     const ids = new Set(sessions.map((s) => s.sid));
@@ -250,7 +270,7 @@ export function CommandCenter() {
           const s = sessions.find((x) => x.sid === sid);
           return (
             <div key={i} className={`cc-cell ${s && s.sid === activeSid ? 'active' : ''}`}>
-              <div className="cc-head">
+              <div className={`cc-head ${colours[i] ? 'sess-mark' : ''}`} style={sessStyle(colours[i])}>
                 <span className={`dot ${dotClass(s)}`} />
                 {s ? <KindIcon kind={s.kind} /> : null}
                 <span className="cc-title">{s ? tabTitle(s) : `Cell ${i + 1}`}</span>

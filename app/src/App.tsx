@@ -6,7 +6,9 @@ import { backend, blankProfile } from './backend';
 import { activeSession, getState, notify, openSession, sessionProfile, setAppearance, setState, useStore, type Workspace } from './store';
 import { CommandsPanel, ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
 import { EditorPanel } from './panels/EditorPanel';
-import { CommandCenter, EnvBadge, TerminalHost, TerminalPanel } from './panels/TerminalPanel';
+import { CommandCenter, EnvBadge, TerminalHost, TerminalPanel, useSessColour } from './panels/TerminalPanel';
+import { sessStyle } from './session';
+import { ContextMenuHost } from './ui/ContextMenu';
 import { tabTitle } from './term/manager';
 import { TelemetryPanel } from './panels/TelemetryPanel';
 import { AssistantPanel } from './panels/AssistantPanel';
@@ -119,6 +121,7 @@ function TitleBar() {
   const session = useStore((s) => activeSession(s));
   const host = useStore((s) => s.info?.hostname);
   const connected = useStore((s) => s.sessions.filter((x) => x.state === 'connected').length);
+  const colour = useSessColour(session);
   return (
     <header className="titlebar">
       <div className="brand">
@@ -130,7 +133,7 @@ function TitleBar() {
         {WORKSPACES.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
       </select>
       <div className="spacer" />
-      <div className={`target-pill ${session?.state === 'connected' ? '' : 'idle'}`} title={workspace === 'command-center' ? `${connected} connected sessions` : undefined}>
+      <div className={`target-pill ${session?.state === 'connected' ? '' : 'idle'} ${colour && workspace !== 'command-center' ? 'sess-mark' : ''}`} style={sessStyle(colour)} title={workspace === 'command-center' ? `${connected} connected sessions` : undefined}>
         <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} />
         {workspace === 'command-center' && connected > 1
           ? `Connected: ${connected} sessions`
@@ -215,7 +218,7 @@ function RightTabs() {
         <button className={`ptab ${tab === 'media' ? 'on' : ''}`} onClick={() => setState({ rightTab: 'media' })}>♪ Media</button>
       </div>
       <div style={{ display: tab === 'assistant' ? 'contents' : 'none' }}><AssistantPanel embedded /></div>
-      {tab === 'media' && <MediaPanel />}
+      <MediaPanel visible={tab === 'media'} />
     </div>
   );
 }
@@ -309,6 +312,7 @@ export function App() {
       </div>
       <TerminalHost />
       <Dialogs />
+      <ContextMenuHost />
       <Splash />
     </>
   );

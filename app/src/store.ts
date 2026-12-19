@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { isThemeId, setCustomThemes, type ThemeId } from './theme/themes';
 import { loadAppearance, type Appearance } from './theme/appearance';
 import { fromStore } from './theme/custom';
-import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, Settings, XferEvent } from './backend';
+import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, RemoteListing, Settings, XferEvent } from './backend';
 
 export type Theme = ThemeId;
 export type Workspace = 'developer' | 'command-center' | 'serial';
@@ -25,14 +25,51 @@ export interface Session {
   xfer?: XferEvent | null;
 }
 
+/**
+ * Where a remote document lives. It is fixed when the file opens and every
+ * save goes here: never to whichever terminal or connection happens to be
+ * selected. `target` (profile id or `alias:name`) outlives SSH sessions, so a
+ * document survives a reconnect; `identity` makes sure the same machine
+ * answers before anything is written.
+ */
+export interface RemoteOrigin {
+  /** Persistent connection: profile id, or `alias:<ssh config host>`. */
+  target: string;
+  /** Connection name shown in tabs, e.g. GregDebNas. */
+  label: string;
+  profileId?: string;
+  /** The SSH session the file was opened from (it may since have closed). */
+  sid?: string;
+  /** user@host[:port] as configured. */
+  host: string;
+  /** `host|machine-id|mac` reported by the device when the file was read. */
+  identity?: string;
+}
+
 export interface OpenFile {
   /** Unique key: local path, or `<remote target>::<absolute path>`. */
   key: string;
   path: string;
-  remote?: { target: string; label: string };
+  remote?: RemoteOrigin;
   mtimeMs: number;
   dirty: boolean;
   readOnly: boolean;
+  /** The copy on the device changed after it was opened (or saving found a conflict). */
+  changedOnDevice?: boolean;
+  /** A different machine answered for this connection: saving is blocked. */
+  wrongDevice?: string;
+  /** A question waiting in the document bar: reload over edits, or a save conflict. */
+  prompt?: 'reload' | 'conflict';
+}
+
+/** Remote file browser state, kept per connection so switching back restores it. */
+export interface RemoteNav {
+  dir: string;
+  listing: RemoteListing | null;
+  loading: boolean;
+  error: string | null;
+  refreshedAt: number | null;
+  selected: string | null;
 }
 
 export type Dialog =
@@ -64,6 +101,11 @@ export interface State {
   providers: AiProvider[];
   provider: string | null;
   leftTab: 'project' | 'remote';
+  /** Connection the Remote file browser shows (persistent target, not a session id). */
+  remoteTarget: string | null;
+  remoteNav: Record<string, RemoteNav>;
+  /** Editor, terminal, connections and remote browser follow each other. */
+  followSession: boolean;
   rightTab: 'assistant' | 'media';
   dialog: Dialog;
   notice: { kind: 'error' | 'info'; text: string } | null;
@@ -102,13 +144,16 @@ let state: State = {
   providers: [],
   provider: saved.provider ?? null,
   leftTab: 'project',
+  remoteTarget: null,
+  remoteNav: {},
+  followSession: saved.followSession !== false,
   rightTab: saved.rightTab === 'media' ? 'media' : 'assistant',
   dialog: null,
   notice: null,
 };
 
 const subs = new Set<() => void>();
-const PERSIST: (keyof State)[] = ['workspace', 'provider', 'rightTab'];
+const PERSIST: (keyof State)[] = ['workspace', 'provider', 'rightTab', 'followSession'];
 /** While the Appearance dialog previews changes, nothing is saved until Save. */
 let previewing = false;
 export function setPreviewing(on: boolean) {

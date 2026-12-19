@@ -297,6 +297,12 @@ function SettingsDialog() {
         {dir('downloadDir', 'ZModem downloads', '~/Downloads')}
         {dir('logDir', 'Session logs', `${info?.dataDir ?? ''}/logs`)}
         {dir('musicDir', 'Music folder', '~/Music')}
+        <Field
+          label="Follow active session"
+          hint="Selecting a remote file, terminal tab or connection brings the others along: its terminal, its folder in Remote, the connection list. Turn off to keep panels independent when working on several devices; files still save only to their own device."
+        >
+          <FollowToggle />
+        </Field>
       </div>
 
       <div className="subhead">AI</div>
@@ -690,4 +696,10 @@ export function Dialogs() {
   if (d.kind === 'ai') return <AiDialog />;
   if (d.kind === 'appearance') return <AppearanceDialog section={d.section} />;
   return <ImportDialog />;
+}
+
+/** Applies at once (it is a view preference, not part of the saved settings file). */
+function FollowToggle() {
+  const on = useStore((s) => s.followSession);
+  return <input type="checkbox" checked={on} onChange={(e) => setState({ followSession: e.target.checked })} />;
 }

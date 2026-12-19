@@ -101,7 +101,15 @@ export interface FileData {
   content: string;
   mtimeMs: number;
   readOnly: boolean;
+  /** Remote files: `host|machine-id|mac` of the machine that answered. */
+  identity?: string;
 }
+export interface RemoteStat {
+  identity: string;
+  exists: boolean;
+  mtimeMs: number;
+}
+export type RemoteOp = 'mkdir' | 'touch' | 'rename' | 'delete';
 export interface RemoteListing {
   dir: string;
   entries: FsEntry[];
@@ -283,8 +291,12 @@ export const backend = {
     invoke<{ mtimeMs: number }>('ct_write_file', { file, content, expectMtimeMs }),
   remoteList: (target: string, dir: string) => invoke<RemoteListing>('ct_remote_list', { target, dir }),
   remoteRead: (target: string, file: string) => invoke<FileData>('ct_remote_read', { target, file }),
-  remoteWrite: (target: string, file: string, content: string, expectMtimeMs: number) =>
-    invoke<{ mtimeMs: number }>('ct_remote_write', { target, file, content, expectMtimeMs }),
+  remoteWrite: (target: string, file: string, content: string, expectMtimeMs: number, expectIdentity?: string, force = false) =>
+    invoke<{ mtimeMs: number }>('ct_remote_write', { target, file, content, expectMtimeMs, expectIdentity: expectIdentity || null, force }),
+  /** Who answers for the connection, and a file's mtime (pass '' for no file). */
+  remoteStat: (target: string, file: string) => invoke<RemoteStat>('ct_remote_stat', { target, file }),
+  remoteOp: (target: string, op: RemoteOp, path: string, to?: string) => invoke<void>('ct_remote_op', { target, op, path, to: to ?? null }),
+  remoteUpload: (target: string, dir: string, files: string[]) => invoke<string[]>('ct_remote_upload', { target, dir, files }),
   git: () => invoke<GitInfo | null>('ct_git'),
 
   sys: () => invoke<SysSnapshot>('ct_sys'),

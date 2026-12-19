@@ -23,7 +23,7 @@ network request and child process lives in `src-tauri/src/`:
 |---------------|------|
 | `sessions.rs` | local PTY, SSH (system OpenSSH in a PTY), serial ports, logging, ZModem |
 | `profiles.rs` | saved connections, `~/.ssh/config` hosts, serial port list, legacy import |
-| `files.rs`    | project tree, local editing, remote list/read/write over SSH, git |
+| `files.rs`    | project tree, local editing, remote list/read/write, file operations, device identity checks over SSH, git |
 | `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
 | `ai.rs`       | Codex / Claude Code / Copilot CLIs and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
@@ -50,7 +50,30 @@ network request and child process lives in `src-tauri/src/`:
   second click naming the target.
 - **Project and remote files**: Open Folder, Monaco editing with Ctrl+S (atomic
   write, refuses when the file changed on disk). The Remote tab browses and edits
-  files on the active SSH session with the same changed-on-device check.
+  files over an open SSH session: ⟳ refreshes the folder without reconnecting
+  (it also refreshes itself after every change made from CrossTerm), and a
+  right-click menu has New File, New Folder, Upload Files Here, Rename or Move,
+  Delete (files, and folders only when empty), Copy Path and Refresh Directory.
+  Each connection keeps its own folder, selection and scroll position.
+- **Session identity** (see [docs/SESSIONS.md](docs/SESSIONS.md)): every open
+  connection gets an accent colour from the current theme (or the profile's own
+  colour), shown as a thin mark next to its name on terminal tabs, editor tabs
+  (`[GregDebNas] config.json`), the connection list, the Remote header,
+  breadcrumbs, the title bar and the AI assistant. A remote document always
+  saves to the connection it came from, never to the selected terminal; the
+  same path on two devices is two documents. Before saving, CrossTerm checks
+  that the same machine answers (host name, machine-id, MAC) and that the file
+  has not changed; if not, it asks (overwrite, load theirs, decide later) or,
+  for a different machine, refuses. Edits survive a disconnect; the tab shows
+  OFFLINE with a Reconnect button. Right-click an editor tab for Focus
+  Associated SSH Terminal, Reveal in Remote Filesystem, Copy Remote Path, Copy
+  Host and Remote Path, Reconnect Associated Session and Reload File from
+  Remote Host.
+- **Follow active session** (on by default; Settings → Workspace, or FOLLOW in
+  the Remote header): clicking a remote editor tab selects its connection,
+  terminal and folder; clicking a terminal tab or a connection shows that
+  connection's files. Turn it off to keep panels independent; files still save
+  only to their own device.
 - **Device metrics** follow the active SSH session (one `ssh` command per poll)
   or show the workstation; every reading is labelled with its source.
 - **AI accounts** (Settings → AI accounts…, or click a provider in the
@@ -90,14 +113,22 @@ network request and child process lives in `src-tauri/src/`:
 - **AI assistant**: Codex (`exec --sandbox read-only`), Claude Code (Read/Grep/Glob
   tools only), Copilot CLI (shell and write tools denied), or an
   OpenAI-compatible endpoint (http only for local/private hosts). The context box
-  shows exactly what is sent; terminal output is never sent.
+  shows exactly what is sent; terminal output is never sent. The assistant shows
+  the terminal, the open file and the Remote browser target separately (and warns
+  when they are on different machines). Each answer keeps the target it was asked
+  for: its command blocks offer Copy and *Insert into <that terminal>* (typed
+  without Enter); sending to another terminal takes a second, explicit click.
 - **Inline completion** in the editor: GitHub Copilot as you type (through
   GitHub's Copilot language server, the engine VS Code uses; install and a
   one-time GitHub device sign-in are in AI accounts), an OpenAI-compatible
   endpoint as you type (opt-in), or any provider on Alt+\. Tab accepts, Esc dismisses. Files such as
   `.env`, keys and `known_hosts` never get completions.
-- **Media**: play/pause/next for desktop players over MPRIS (Spotify, browsers,
-  …) and a local music player with a spectrum visualiser.
+- **Media**: a music player with a spectrum visualiser that stays at the top of
+  the Media tab; only the song list scrolls (drawn on demand, so tens of
+  thousands of songs stay quick), with the source switch, folder, Rescan, NAS…
+  and the filter always in view. Spotify and desktop players (MPRIS: Spotify
+  app, browsers, VLC…) fold into one row underneath. Music, the selected song
+  and the list position survive switching to the AI Assistant.
 - **Music from a NAS** (Media → Music → NAS…): server, user name, password,
   share (Find shares lists them) and an optional folder. CrossTerm lists the
   share with Samba's `smbclient` (Fedora: `samba-client`), so nothing is

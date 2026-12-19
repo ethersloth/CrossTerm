@@ -6,6 +6,10 @@ import 'monaco-editor/features/register.all';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { backend, blankProfile } from '../backend';
 import { errText, getState, notify, openSession, sessionProfile, setState, useStore, type OpenFile } from '../store';
+import {
+  checkRemoteFile, connColour, focusTerminalFor, linkState, liveSessionFor, reconnectTarget, revealInRemote, selectFile, sessStyle, targetHost, targetLabel,
+} from '../session';
+import { openMenu, type MenuItem } from '../ui/ContextMenu';
 import { chooseProjectFolder } from './Sidebar';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
@@ -84,16 +88,73 @@ export async function openFile(path: string) {
   addModel({ key: path, path, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-local:///${encodeURI(path)}`));
 }
 
-export async function openRemoteFile(target: string, label: string, path: string) {
+/**
+ * Opens a file from a connection. The document remembers that connection
+ * (target), the session it came from and the machine that answered; the same
+ * path on two devices is two separate documents.
+ */
+export async function openRemoteFile(target: string, _label: string, path: string) {
   const key = `${target}::${path}`;
   if (getState().files.some((f) => f.key === key)) {
-    setState({ activeFile: key });
+    selectFile(key);
     return;
   }
-  const { content, mtimeMs, readOnly } = await backend.remoteRead(target, path);
+  const { content, mtimeMs, readOnly, identity } = await backend.remoteRead(target, path);
+  const st = getState();
+  const label = targetLabel(st, target);
   const host = target.replace(/[^A-Za-z0-9-]/g, '-');
-  addModel({ key, path, remote: { target, label }, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-remote://${host}${encodeURI(path)}`));
+  const remote = {
+    target,
+    label,
+    profileId: target.startsWith('alias:') ? undefined : target,
+    sid: liveSessionFor(st, target)?.sid,
+    host: targetHost(st, target),
+    identity,
+  };
+  addModel({ key, path, remote, mtimeMs, readOnly, dirty: false }, content, monaco.Uri.parse(`ct-remote://${host}${encodeURI(path)}`));
   if (readOnly) notify(`${label}:${path} is read-only for this login; it opened in view mode.`, 'info');
+}
+
+// Renames and deletes in the remote browser move a document's key; its model follows.
+window.addEventListener('ct-file-moved', (e) => {
+  const { from, to } = (e as CustomEvent<{ from: string; to: string }>).detail;
+  const m = models.get(from);
+  if (m && !models.has(to)) {
+    models.delete(from);
+    models.set(to, m);
+  }
+});
+
+const patchFile = (key: string, p: Partial<OpenFile>) => setState((st) => ({ files: st.files.map((x) => (x.key === key ? { ...x, ...p } : x)) }));
+
+/** Discards the buffer and loads the device's copy again (the caller confirms first when there are edits). */
+export async function reloadFile(key: string) {
+  const f = getState().files.find((x) => x.key === key);
+  const model = f && models.get(key);
+  if (!f || !model) return;
+  try {
+    const d = f.remote ? await backend.remoteRead(f.remote.target, f.path) : await backend.readFile(f.path);
+    if (f.remote && f.remote.identity && d.identity && d.identity !== f.remote.identity) {
+      patchFile(key, { wrongDevice: d.identity, prompt: undefined });
+      notify(`${f.remote.label} now answers as a different device (${shortId(d.identity)}). Nothing was loaded.`);
+      return;
+    }
+    model.setValue(d.content);
+    patchFile(key, { mtimeMs: d.mtimeMs, readOnly: d.readOnly, dirty: false, changedOnDevice: false, wrongDevice: undefined, prompt: undefined });
+    notify(`Reloaded ${displayPath(f)}`, 'info');
+  } catch (e) {
+    notify(`Could not reload ${displayPath(f)}: ${errText(e)}`);
+  }
+}
+
+/** Short form of a device identity for messages: host and MAC. */
+export function shortId(id: string) {
+  const [h, , mac] = id.split('|');
+  return [h, mac].filter(Boolean).join(' · ') || id;
+}
+
+export function copyText(text: string, what: string) {
+  navigator.clipboard.writeText(text).then(() => notify(`Copied ${what}`, 'info')).catch(() => notify('Could not copy to the clipboard.'));
 }
 
 let pendingClose: string | null = null;
@@ -115,24 +176,49 @@ export function closeFile(key: string) {
   });
 }
 
-async function saveActive() {
-  const s = getState();
-  const f = s.files.find((x) => x.key === s.activeFile);
+const saveActive = () => {
+  const k = getState().activeFile;
+  if (k) void saveFile(k);
+};
+
+/**
+ * Saves a document to where it came from. A remote document always goes to its
+ * own connection (never the selected terminal), only if the same machine
+ * answers, and only over a newer copy when `force` says so.
+ */
+export async function saveFile(key: string, force = false) {
+  const f = getState().files.find((x) => x.key === key);
   const model = f && models.get(f.key);
   if (!f || !model) return;
   if (f.readOnly) {
     notify(`${displayPath(f)} is read-only.`);
     return;
   }
+  if (f.wrongDevice) {
+    notify(`Not saved: a different device answers for ${f.remote?.label}. Your changes are kept in the editor.`);
+    return;
+  }
+  if (f.remote && linkState(getState(), f.remote.target) !== 'connected') {
+    notify(`Not saved: ${f.remote.label} is disconnected. Your changes are kept; reconnect and save again.`);
+    return;
+  }
   try {
     const { mtimeMs } = f.remote
-      ? await backend.remoteWrite(f.remote.target, f.path, model.getValue(), f.mtimeMs)
+      ? await backend.remoteWrite(f.remote.target, f.path, model.getValue(), f.mtimeMs, f.remote.identity, force)
       : await backend.writeFile(f.path, model.getValue(), f.mtimeMs);
-    setState((st) => ({ files: st.files.map((x) => (x.key === f.key ? { ...x, mtimeMs, dirty: false } : x)) }));
-    notify(`Saved ${displayPath(f)}${f.remote ? ' on the device' : ''}`, 'info');
+    patchFile(f.key, { mtimeMs, dirty: false, changedOnDevice: false, prompt: undefined });
+    notify(`Saved ${displayPath(f)}${f.remote ? ` on ${f.remote.label} (${f.remote.host})` : ''}`, 'info');
     playEvent('save');
   } catch (e) {
-    notify(`Not saved: ${errText(e)}`);
+    const msg = errText(e);
+    if (msg.startsWith('CONFLICT: ')) {
+      patchFile(f.key, { changedOnDevice: true, prompt: 'conflict' });
+      notify(`Not saved: ${msg.slice(10)}. Choose what to do in the bar above the editor.`);
+    } else if (msg.startsWith('WRONG_DEVICE: ')) {
+      const id = await backend.remoteStat(f.remote!.target, '').then((r) => r.identity).catch(() => 'unknown');
+      patchFile(f.key, { wrongDevice: id });
+      notify(`Not saved: ${msg.slice(14)}.`);
+    } else notify(`Not saved: ${msg}`);
   }
 }
 
@@ -314,6 +400,139 @@ function Launcher() {
   );
 }
 
+let remoteDocKey: monaco.editor.IContextKey<boolean> | null = null;
+
+/** Actions on a document; the tab menu and the editor's right-click menu share them. */
+function docActions(): { label: string; run: (f: OpenFile) => void; remoteOnly?: boolean; enabled?: (f: OpenFile) => boolean }[] {
+  const live = (f: OpenFile) => !!f.remote && linkState(getState(), f.remote.target) === 'connected';
+  return [
+    { label: 'Focus Associated SSH Terminal', run: (f) => f.remote && focusTerminalFor(f.remote.target, f.remote.sid), remoteOnly: true, enabled: live },
+    { label: 'Reveal in Remote Filesystem', run: (f) => revealInRemote(f), remoteOnly: true, enabled: live },
+    { label: 'Copy Remote Path', run: (f) => copyText(f.path, 'the remote path'), remoteOnly: true },
+    { label: 'Copy Host and Remote Path', run: (f) => f.remote && copyText(`${f.remote.host}:${f.path}`, 'host and path'), remoteOnly: true },
+    { label: 'Reconnect Associated Session', run: (f) => f.remote && reconnectTarget(f.remote.target), remoteOnly: true, enabled: (f) => !!f.remote && linkState(getState(), f.remote.target) === 'disconnected' },
+    { label: 'Reload File from Remote Host', run: (f) => (f.dirty ? patchFile(f.key, { prompt: 'reload' }) : void reloadFile(f.key)), remoteOnly: true, enabled: live },
+  ];
+}
+
+function useLink(f: OpenFile) {
+  return useStore((st) => (f.remote ? linkState(st, f.remote.target) : 'connected'));
+}
+
+function DocTab({ f, active }: { f: OpenFile; active: boolean }) {
+  const colour = useStore((st) => (f.remote ? connColour(st, f.remote.target) : ''));
+  const link = useLink(f);
+  const off = !!f.remote && link !== 'connected';
+  const states = [f.dirty && 'unsaved changes', off && 'disconnected', f.changedOnDevice && 'changed on the device', f.wrongDevice && 'a different device answers'].filter(Boolean);
+  const title = f.remote
+    ? `${f.remote.label} · ${f.remote.host}\n${f.path}${states.length ? `\n${states.join(', ')}` : ''}`
+    : `This computer\n${f.path}${f.dirty ? '\nunsaved changes' : ''}`;
+  const menu = (e: React.MouseEvent) =>
+    openMenu(e, [
+      { header: f.remote ? `${f.remote.label} · ${f.path.split('/').pop()}` : f.path.split('/').pop() ?? '' },
+      ...docActions()
+        .filter((a) => !a.remoteOnly || f.remote)
+        .map((a) => ({ label: a.label, onClick: () => a.run(f), disabled: a.enabled ? !a.enabled(f) : false })),
+      ...(f.remote ? (['sep'] as MenuItem[]) : []),
+      { label: 'Save', onClick: () => void saveFile(f.key), disabled: !f.dirty || f.readOnly },
+      { label: 'Close', onClick: () => closeFile(f.key) },
+    ]);
+  return (
+    <div
+      className={`tab doc-tab ${active ? 'active' : ''} ${f.remote ? 'remote sess-mark' : ''} ${off ? 'offline' : ''}`}
+      style={sessStyle(colour)}
+      onClick={() => {
+        selectFile(f.key);
+        // Typing goes to the document, not to a terminal that following brought up.
+        requestAnimationFrame(() => requestAnimationFrame(() => editor?.focus()));
+      }}
+      onContextMenu={menu}
+      title={title}
+    >
+      {f.remote && <span className="sess-label">{f.remote.label}</span>}
+      <span>{f.path.split('/').pop()}</span>
+      {f.wrongDevice ? <span className="chip bad">OTHER DEVICE</span> : f.changedOnDevice ? <span className="chip warn">CHANGED</span> : null}
+      {off && <span className="chip" title={`${f.remote!.label} is disconnected; edits are kept`}>OFFLINE</span>}
+      {f.dirty && <span className="dirty" aria-label="unsaved">●</span>}
+      <span className="close" onClick={(e) => { e.stopPropagation(); closeFile(f.key); }}>✕</span>
+    </div>
+  );
+}
+
+function Crumbs({ f }: { f: OpenFile }) {
+  const colour = useStore((st) => (f.remote ? connColour(st, f.remote.target) : ''));
+  return (
+    <div className={`crumbs ${f.remote ? 'sess-mark' : ''}`} style={sessStyle(colour)} title={f.remote ? `${f.remote.host}:${f.path}` : f.path}>
+      <IconFile width={13} height={13} />
+      {f.remote ? (
+        <span className="sess-chip"><b>{f.remote.label}</b> {f.remote.host}</span>
+      ) : (
+        <span className="chip accent">This computer</span>
+      )}
+      <span className="path">{f.path.split('/').filter(Boolean).join('  /  ')}</span>
+      {f.readOnly && <span className="chip">READ-ONLY</span>}
+    </div>
+  );
+}
+
+/** The document's state and the choices it needs: disconnected, changed on the device, another device, reload over edits. */
+function DocBar({ f }: { f: OpenFile }) {
+  const link = useLink(f);
+  if (!f.remote) return null;
+  const r = f.remote;
+  const dismiss = () => patchFile(f.key, { prompt: undefined });
+  if (f.wrongDevice)
+    return (
+      <div className="doc-bar bad" role="alert">
+        <span>
+          <b>{r.label}</b> now answers as a different device ({shortId(f.wrongDevice)}; this file came from {shortId(r.identity ?? '')}).
+          Saving is blocked so nothing lands on the wrong machine. Your edits are kept here.
+        </span>
+        <span className="spacer" />
+        <button className="btn tiny" onClick={() => copyText(models.get(f.key)?.getValue() ?? '', 'your version')}>Copy my version</button>
+        <button className="btn tiny" onClick={() => void checkRemoteFile(f.key, true).then(() => getState().files.find((x) => x.key === f.key)?.wrongDevice || notify('The original device answers again.', 'info'))}>Check again</button>
+      </div>
+    );
+  if (f.prompt === 'reload')
+    return (
+      <div className="doc-bar warn">
+        <span>Discard your unsaved changes and load {f.path.split('/').pop()} again from <b>{r.label}</b>?</span>
+        <span className="spacer" />
+        <button className="btn tiny danger" onClick={() => void reloadFile(f.key)}>Discard and reload</button>
+        <button className="btn tiny" onClick={dismiss}>Cancel</button>
+      </div>
+    );
+  if (f.prompt === 'conflict')
+    return (
+      <div className="doc-bar warn" role="alert">
+        <span>The copy on <b>{r.label}</b> ({r.host}) changed since you opened it. Not saved.</span>
+        <span className="spacer" />
+        <button className="btn tiny danger" onClick={() => void saveFile(f.key, true)}>Overwrite on {r.label}</button>
+        <button className="btn tiny" onClick={() => void reloadFile(f.key)}>Load theirs (discard mine)</button>
+        <button className="btn tiny" onClick={dismiss}>Decide later</button>
+      </div>
+    );
+  if (link !== 'connected')
+    return (
+      <div className="doc-bar">
+        <span className="dot off" />
+        <span><b>{r.label}</b> is {link === 'connecting' ? 'connecting…' : 'disconnected'}.{f.dirty ? ' Your unsaved changes are kept here.' : ''} Saving waits for the connection.</span>
+        <span className="spacer" />
+        {link === 'disconnected' && <button className="btn tiny primary" onClick={() => reconnectTarget(r.target)}>Reconnect {r.label}</button>}
+      </div>
+    );
+  if (f.changedOnDevice)
+    return (
+      <div className="doc-bar warn">
+        <span>{f.path.split('/').pop()} changed on <b>{r.label}</b> after you opened it.</span>
+        <span className="spacer" />
+        <button className="btn tiny" onClick={() => (f.dirty ? patchFile(f.key, { prompt: 'reload' }) : void reloadFile(f.key))}>Reload</button>
+        <button className="btn tiny" onClick={() => patchFile(f.key, { changedOnDevice: false })} title="Saving will still ask before overwriting">Keep mine</button>
+      </div>
+    );
+  return null;
+}
+
 export function EditorPanel() {
   const files = useStore((s) => s.files);
   const activeFile = useStore((s) => s.activeFile);
@@ -345,6 +564,22 @@ export function EditorPanel() {
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveActive());
     editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.Backslash, () => editor?.trigger('keyboard', 'editor.action.inlineSuggest.trigger', {}));
+    // The same actions as the tab menu, in the editor's own right-click menu.
+    const act = (id: string, label: string, order: number, run: (f: OpenFile) => void, remoteOnly = true) =>
+      editor!.addAction({
+        id,
+        label,
+        contextMenuGroupId: '9_crossterm',
+        contextMenuOrder: order,
+        precondition: remoteOnly ? 'ctRemoteDoc' : undefined,
+        run: () => {
+          const st = getState();
+          const f = st.files.find((x) => x.key === st.activeFile);
+          if (f) run(f);
+        },
+      });
+    remoteDocKey = editor.createContextKey('ctRemoteDoc', false);
+    for (const [i, a] of docActions().entries()) act(`ct.doc.${i}`, a.label, i, a.run, a.remoteOnly);
     editor.onDidChangeCursorPosition((e) => setState({ cursor: { line: e.position.lineNumber, col: e.position.column } }));
     setReady(true);
     return () => editor?.dispose();
@@ -353,6 +588,7 @@ export function EditorPanel() {
   const active = files.find((f) => f.key === activeFile);
   useEffect(() => {
     if (!editor) return;
+    remoteDocKey?.set(!!active?.remote);
     const model = activeFile ? models.get(activeFile) ?? null : null;
     editor.setModel(model);
     editor.updateOptions({ readOnly: !!active?.readOnly });
@@ -369,24 +605,11 @@ export function EditorPanel() {
     <div className={`panel ${theme !== appTheme ? `theme-${theme}` : ''}`} style={{ flex: 1 }}>
       {files.length > 0 && (
         <div className="tabs">
-          {files.map((f) => (
-            <div key={f.key} className={`tab ${f.key === activeFile ? 'active' : ''} ${f.remote ? 'remote' : ''}`} onClick={() => setState({ activeFile: f.key })} title={displayPath(f)}>
-              {f.remote && <span className="chip warn">{f.remote.label}</span>}
-              <span>{f.path.split('/').pop()}</span>
-              {f.dirty && <span className="dirty">●</span>}
-              <span className="close" onClick={(e) => { e.stopPropagation(); closeFile(f.key); }}>✕</span>
-            </div>
-          ))}
+          {files.map((f) => <DocTab key={f.key} f={f} active={f.key === activeFile} />)}
         </div>
       )}
-      {active && (
-        <div className="crumbs">
-          <IconFile width={13} height={13} />
-          <span className="path">{active.path.split('/').filter(Boolean).join('  /  ')}</span>
-          {active.readOnly && <span className="chip">READ-ONLY</span>}
-          {active.remote ? <span className="chip warn">REMOTE · {active.remote.label}</span> : <span className="chip accent">Local</span>}
-        </div>
-      )}
+      {active && <Crumbs f={active} />}
+      {active && <DocBar f={active} />}
       <div className="editor-host" ref={host} style={{ display: active ? 'block' : 'none' }} />
       {!active && <div style={{ flex: 1, minHeight: 0 }}><Launcher /></div>}
       {active && (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend, type MediaPlayer, type SmbSource, type SmbStatus, type Track } from '../backend';
@@ -62,11 +62,12 @@ function Visualizer({ playing }: { playing: boolean }) {
     draw();
     return () => cancelAnimationFrame(raf);
   }, [playing]);
-  return <canvas ref={canvas} className="viz" width={240} height={48} />;
+  return <canvas ref={canvas} className="viz" width={240} height={30} />;
 }
 
 function Players() {
   const [players, setPlayers] = useState<MediaPlayer[] | null>(null);
+  // Mounted only while its section is open and the Media tab is showing.
   useEffect(() => {
     let stop = false;
     let t: number;
@@ -168,8 +169,6 @@ function LocalMusic() {
   const [q, setQ] = useState('');
   const [cur, setCur] = useState<number>(-1);
   const [playing, setPlaying] = useState(!audio.paused);
-  const [time, setTime] = useState({ t: 0, d: 0 });
-  const [vol, setVol] = useState(audio.volume);
   const [smb, setSmb] = useState<SmbStatus | null>(null);
   const [editingSmb, setEditingSmb] = useState(false);
   const [fetching, setFetching] = useState(-1);
@@ -242,19 +241,16 @@ function LocalMusic() {
   };
   useEffect(() => {
     const on = () => setPlaying(!audio.paused);
-    const tu = () => setTime({ t: audio.currentTime, d: audio.duration });
     const ended = () => setCur((c) => {
       if (tracks && c + 1 < tracks.length) setTimeout(() => play(c + 1));
       return c;
     });
     audio.addEventListener('play', on);
     audio.addEventListener('pause', on);
-    audio.addEventListener('timeupdate', tu);
     audio.addEventListener('ended', ended);
     return () => {
       audio.removeEventListener('play', on);
       audio.removeEventListener('pause', on);
-      audio.removeEventListener('timeupdate', tu);
       audio.removeEventListener('ended', ended);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -265,90 +261,216 @@ function LocalMusic() {
     if (typeof d === 'string') scan(d);
   };
   const track = tracks?.[cur];
+  // A stable handle for the memoised list; it always calls the latest play().
+  const playRef = useRef(play);
+  playRef.current = play;
+  const playStable = useCallback((i: number) => playRef.current(i), []);
 
+  const showFilter = (tracks?.length ?? 0) > 0;
   return (
     <div className="local-music">
-      <div className="np">
-        <div className="np-title" title={track?.path}>{track ? track.name : onNas ? 'Music on the NAS' : 'Music on this computer'}</div>
-        <div className="np-sub">
-          {fetching >= 0 ? 'Fetching from the NAS…' : track ? track.folder || '—' : scanning ? 'Scanning the NAS…' : onNas && scanError ? 'Could not read the NAS' : tracks?.length ? `${tracks.length} tracks` : onNas ? 'No songs found in that folder' : 'Pick a folder with audio files'}
+      <div className="music-top">
+        <div className="np">
+          <div className="np-title" title={track?.path}>{track ? track.name : onNas ? 'Music on the NAS' : 'Music on this computer'}</div>
+          <div className="np-sub">
+            {fetching >= 0 ? 'Fetching from the NAS…' : track ? track.folder || '—' : scanning ? 'Scanning the NAS…' : onNas && scanError ? 'Could not read the NAS' : tracks?.length ? `${tracks.length} tracks` : onNas ? 'No songs found in that folder' : 'Pick a folder with audio files'}
+          </div>
+          <Visualizer playing={playing} />
+          <div className="np-controls">
+            <button className="iconbtn small" title="Previous" disabled={cur <= 0} onClick={() => play(cur - 1)}>⏮</button>
+            <button className="iconbtn small" title={playing ? 'Pause' : 'Play'} disabled={!tracks?.length} onClick={() => (cur < 0 ? play(list[0]?.i ?? 0) : audio.paused ? audio.play() : audio.pause())}>{playing ? '⏸' : '▶'}</button>
+            <button className="iconbtn small" title="Next" disabled={!tracks || cur + 1 >= tracks.length} onClick={() => play(cur + 1)}>⏭</button>
+            <Transport />
+          </div>
         </div>
-        <Visualizer playing={playing} />
-        <div className="np-controls">
-          <button className="iconbtn small" title="Previous" disabled={cur <= 0} onClick={() => play(cur - 1)}>⏮</button>
-          <button className="iconbtn small" title={playing ? 'Pause' : 'Play'} disabled={!tracks?.length} onClick={() => (cur < 0 ? play(0) : audio.paused ? audio.play() : audio.pause())}>{playing ? '⏸' : '▶'}</button>
-          <button className="iconbtn small" title="Next" disabled={!tracks || cur + 1 >= tracks.length} onClick={() => play(cur + 1)}>⏭</button>
-          <input
-            className="seek"
-            type="range"
-            min={0}
-            max={time.d || 0}
-            step={0.5}
-            value={time.t}
-            onChange={(e) => (audio.currentTime = Number(e.target.value))}
-            aria-label="Seek"
-          />
-          <span className="tm">{fmtTime(time.t)} / {fmtTime(time.d)}</span>
-          <input className="vol" type="range" min={0} max={1} step={0.05} value={vol} onChange={(e) => { audio.volume = Number(e.target.value); setVol(audio.volume); }} aria-label="Volume" />
-        </div>
-      </div>
-      {onNas && scanError && !scanning && <div className="sp-err">{scanError}</div>}
-      {smb?.source && (
-        <div className="seg small music-src">
-          <button className={onNas ? '' : 'on'} onClick={() => onNas && useLocal()}>This computer</button>
-          <button className={onNas ? 'on' : ''} onClick={() => !onNas && useNas()}>NAS</button>
-        </div>
-      )}
-      <div className="tree-toolbar">
-        {onNas && smb?.source ? (
-          <>
-            <span className="path" title={`smb://${smb.source.host}/${smb.source.share}/${smb.source.folder}`}>
-              <bdi>{smb.source.host}/{smb.source.share}{smb.source.folder ? `/${smb.source.folder}` : ''}</bdi>
+        {onNas && scanError && !scanning && <div className="sp-err">{scanError}</div>}
+        <div className="tree-toolbar music-bar">
+          {smb?.source && (
+            <span className="seg small music-src">
+              <button className={onNas ? '' : 'on'} onClick={() => onNas && useLocal()}>This computer</button>
+              <button className={onNas ? 'on' : ''} onClick={() => !onNas && useNas()}>NAS</button>
             </span>
-            <button className="btn tiny" disabled={scanning} onClick={() => void scanSmb()}>Rescan</button>
-          </>
-        ) : (
-          <>
-            <span className="path" title={musicDir ?? ''}><bdi>{musicDir ?? 'No folder chosen'}</bdi></span>
-            <button className="btn tiny" onClick={() => { if (smb?.active) void backend.smbUse(false).then(setSmb); choose(); }}>Folder…</button>
-          </>
+          )}
+          {onNas && smb?.source ? (
+            <>
+              <span className="path" title={`smb://${smb.source.host}/${smb.source.share}/${smb.source.folder}`}>
+                <bdi>{smb.source.host}/{smb.source.share}{smb.source.folder ? `/${smb.source.folder}` : ''}</bdi>
+              </span>
+              <button className="btn tiny" disabled={scanning} onClick={() => void scanSmb()}>{scanning ? 'Scanning…' : 'Rescan'}</button>
+            </>
+          ) : (
+            <>
+              <span className="path" title={musicDir ?? ''}><bdi>{musicDir ?? 'No folder chosen'}</bdi></span>
+              <button className="btn tiny" onClick={() => { if (smb?.active) void backend.smbUse(false).then(setSmb); choose(); }}>Folder…</button>
+            </>
+          )}
+          <button className={`btn tiny ${editingSmb ? 'primary' : ''}`} title="Play music from a NAS or other SMB share" onClick={() => setEditingSmb((v) => !v)}>NAS…</button>
+        </div>
+        {showFilter && !editingSmb && (
+          <label className="search">
+            <IconSearch />
+            <input placeholder={`Filter ${tracks!.length} tracks…`} value={q} onChange={(e) => setQ(e.target.value)} />
+            {q && <span className="muted count">{list.length}</span>}
+          </label>
         )}
-        <button className="btn tiny" title="Play music from a NAS or other SMB share" onClick={() => setEditingSmb((v) => !v)}>NAS…</button>
       </div>
-      {editingSmb && (
-        <SmbForm
-          status={smb}
-          onSaved={(st) => { setSmb(st); setEditingSmb(false); scanned.current = 'smb'; void scanSmb(); }}
-          onCancel={() => setEditingSmb(false)}
-        />
+      {editingSmb ? (
+        <div className="music-form">
+          <SmbForm
+            status={smb}
+            onSaved={(st) => { setSmb(st); setEditingSmb(false); scanned.current = 'smb'; void scanSmb(); }}
+            onCancel={() => setEditingSmb(false)}
+          />
+        </div>
+      ) : (
+        <TrackList list={list} cur={cur} playing={playing} fetching={fetching} play={playStable} sourceKey={onNas ? 'smb' : musicDir ?? ''} />
       )}
-      {(tracks?.length ?? 0) > 8 && (
-        <label className="search">
-          <IconSearch />
-          <input placeholder="Filter tracks…" value={q} onChange={(e) => setQ(e.target.value)} />
-        </label>
-      )}
-      <div className="tracks">
-        {list.map((t) => (
-          <div key={t.path} className={`track ${t.i === cur ? 'on' : ''}`} onDoubleClick={() => play(t.i)} onClick={() => t.i !== cur && play(t.i)} title={t.path}>
+    </div>
+  );
+}
+
+/** Seek bar, time and volume: the only part that redraws on every time update. */
+function Transport() {
+  const [time, setTime] = useState({ t: audio.currentTime, d: audio.duration });
+  const [vol, setVol] = useState(audio.volume);
+  useEffect(() => {
+    const tu = () => setTime({ t: audio.currentTime, d: audio.duration });
+    audio.addEventListener('timeupdate', tu);
+    audio.addEventListener('durationchange', tu);
+    return () => {
+      audio.removeEventListener('timeupdate', tu);
+      audio.removeEventListener('durationchange', tu);
+    };
+  }, []);
+  return (
+    <>
+      <input
+        className="seek"
+        type="range"
+        min={0}
+        max={time.d || 0}
+        step={0.5}
+        value={time.t}
+        onChange={(e) => (audio.currentTime = Number(e.target.value))}
+        aria-label="Seek"
+      />
+      <span className="tm">{fmtTime(time.t)} / {fmtTime(time.d)}</span>
+      <input className="vol" type="range" min={0} max={1} step={0.05} value={vol} onChange={(e) => { audio.volume = Number(e.target.value); setVol(audio.volume); }} aria-label="Volume" />
+    </>
+  );
+}
+
+type Row = Track & { i: number };
+/** Scroll position per library, kept while the tab is hidden or the source switches. */
+const scrollMemory = new Map<string, number>();
+const OVERSCAN = 12;
+
+/** The song list: the only part of the Media tab that scrolls. Rows are drawn only near the view, so tens of thousands stay quick. */
+const TrackList = memo(function TrackList({ list, cur, playing, fetching, play, sourceKey }: {
+  list: Row[]; cur: number; playing: boolean; fetching: number; play: (i: number) => void; sourceKey: string;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [rowH, setRowH] = useState(24);
+  const [view, setView] = useState({ top: scrollMemory.get(sourceKey) ?? 0, h: 400 });
+  // Row height follows the density setting: measure a rendered row.
+  useLayoutEffect(() => {
+    const r = box.current?.querySelector<HTMLElement>('.track');
+    if (r && r.offsetHeight && r.offsetHeight !== rowH) setRowH(r.offsetHeight);
+  });
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.scrollTop = scrollMemory.get(sourceKey) ?? 0;
+    const ro = new ResizeObserver(() => setView((v) => (v.h === el.clientHeight ? v : { ...v, h: el.clientHeight })));
+    ro.observe(el);
+    setView({ top: el.scrollTop, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, [sourceKey]);
+  // A hidden tab reports 0 height and scrollTop; restore when it shows again.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => {
+      if (e.isIntersecting) {
+        el.scrollTop = scrollMemory.get(sourceKey) ?? 0;
+        setView({ top: el.scrollTop, h: el.clientHeight });
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [sourceKey]);
+  const raf = useRef(0);
+  const onScroll = () => {
+    const el = box.current;
+    if (!el || !el.clientHeight) return;
+    scrollMemory.set(sourceKey, el.scrollTop);
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(() => setView({ top: el.scrollTop, h: el.clientHeight }));
+  };
+  const first = Math.max(0, Math.floor(view.top / rowH) - OVERSCAN);
+  const last = Math.min(list.length, Math.ceil((view.top + view.h) / rowH) + OVERSCAN);
+  return (
+    <div className="tracks" ref={box} onScroll={onScroll} role="list" aria-label="Songs">
+      <div className="tracks-inner" style={{ height: list.length * rowH }}>
+        {list.slice(first, last).map((t, k) => (
+          <div
+            key={t.path}
+            role="listitem"
+            className={`track ${t.i === cur ? 'on' : ''}`}
+            style={{ top: (first + k) * rowH }}
+            onClick={() => t.i !== cur && play(t.i)}
+            title={t.folder ? `${t.name}\n${t.folder}` : t.name}
+          >
             <span className="tn">{t.i === fetching ? '… ' : t.i === cur && playing ? '▶ ' : ''}{t.name}</span>
             <span className="tf">{t.folder}</span>
           </div>
         ))}
       </div>
+      {list.length === 0 && <div className="empty-line">No songs to show.</div>}
+    </div>
+  );
+});
+
+type Extra = 'spotify' | 'players';
+/** Spotify and desktop players fold into one header row, one open at a time, so the song list keeps its room. */
+function Extras() {
+  const [open, setOpen] = useState<Extra | null>(() => {
+    const v = localStorage.getItem('ct2.media.extra');
+    return v === 'spotify' || v === 'players' ? v : null;
+  });
+  const toggle = (x: Extra) =>
+    setOpen((o) => {
+      const n = o === x ? null : x;
+      localStorage.setItem('ct2.media.extra', n ?? '');
+      return n;
+    });
+  return (
+    <div className={`media-extra ${open ? 'open' : ''}`}>
+      <div className="media-extra-heads">
+        {(['spotify', 'players'] as Extra[]).map((x) => (
+          <button key={x} className={`subhead media-sec-head ${open === x ? 'on' : ''}`} aria-expanded={open === x} onClick={() => toggle(x)}>
+            <span className="twisty">{open === x ? '▼' : '▶'}</span> {x === 'spotify' ? 'Spotify' : 'Desktop players'}
+          </button>
+        ))}
+      </div>
+      {open && <div className="media-sec-body">{open === 'spotify' ? <SpotifySection /> : <Players />}</div>}
     </div>
   );
 }
 
-export function MediaPanel() {
+/**
+ * The Media tab: the music player and its controls stay put at the top, the
+ * song list fills the rest and scrolls on its own. Spotify and desktop players
+ * fold away at the bottom. Kept mounted while hidden so music, the selected
+ * song and the scroll position survive a switch to the AI Assistant.
+ */
+export function MediaPanel({ visible = true }: { visible?: boolean }) {
   return (
-    <div className="panel-body media">
-      <div className="subhead">Spotify</div>
-      <SpotifySection />
-      <div className="subhead">Desktop players</div>
-      <Players />
-      <div className="subhead">Music</div>
+    <div className="media" style={visible ? undefined : { display: 'none' }}>
       <LocalMusic />
+      {visible && (
+        <Extras />
+      )}
     </div>
   );
 }

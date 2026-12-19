@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend, blankProfile, type FsEntry, type Profile, type RemoteListing } from '../backend';
 import { activeSession, errText, getState, notify, openSession, sessionProfile, setState, useStore } from '../store';
 import { sendToSession } from '../term/manager';
+import {
+  connColour, linkState, loadRemote, reconnectTarget, remoteOp, remoteUpload, selectConnection, selectRemoteEntry, selectSession, sessStyle, sessionsFor, targetHost, targetLabel,
+} from '../session';
+import { openMenu, type MenuItem } from '../ui/ContextMenu';
 import { openFile, openRemoteFile } from './EditorPanel';
 import { IconFile, IconFolder, IconGear, IconMonitor, IconPlay, IconPlus, IconSearch, IconSerial, IconTerminal } from '../ui/icons';
 
@@ -20,12 +24,17 @@ export async function reloadInventory() {
 /** Focus an existing live session for this target, or open a new one. */
 function connect(open: 'local' | 'profile' | 'alias', target: string) {
   const existing = getState().sessions.find((s) => s.open === open && s.target === target && s.state === 'connected');
-  if (existing && open !== 'local') setState({ activeSid: existing.sid });
-  else openSession(open, target);
+  if (existing && open !== 'local') selectSession(existing.sid);
+  else {
+    const sid = openSession(open, target);
+    if (sid) selectSession(sid);
+  }
 }
 
 function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
   const selected = useStore((s) => s.selectedConn === 'profile:' + p.id);
+  // Colour marks a connection that is open somewhere (terminal or documents).
+  const colour = useStore((s) => (s.sessions.some((x) => x.profileId === p.id) || s.files.some((f) => f.remote?.target === p.id) ? connColour(s, p.id) : ''));
   const detail =
     p.kind === 'ssh'
       ? `${p.ssh.user ? p.ssh.user + '@' : ''}${p.ssh.host}${p.ssh.port && p.ssh.port !== 22 ? ':' + p.ssh.port : ''}`
@@ -34,10 +43,11 @@ function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
         : p.local.shell || 'default shell';
   return (
     <div
-      className={`conn ${selected ? 'selected' : ''}`}
-      onClick={() => setState({ selectedConn: 'profile:' + p.id })}
+      className={`conn ${selected ? 'selected' : ''} ${colour ? 'sess-mark' : ''}`}
+      style={sessStyle(colour)}
+      onClick={() => selectConnection('profile:' + p.id)}
       onDoubleClick={() => connect('profile', p.id)}
-      title={`${detail} · double-click to connect`}
+      title={`${detail} · ${live ? 'connected' : 'disconnected'} · double-click to ${live ? 'show its terminal' : 'connect'}`}
     >
       {p.kind === 'serial' ? <IconSerial /> : p.kind === 'local' ? <IconMonitor /> : <span className={`dot ${live ? '' : 'off'}`} />}
       <span className="label">{p.name}</span>
@@ -68,6 +78,11 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
     return () => clearInterval(t);
   }, []);
 
+  // Colours of ssh-config hosts that are open (a string, so unrelated changes don't redraw the list).
+  const aliasColours = useStore((x) =>
+    JSON.stringify(Object.fromEntries(x.sessions.filter((v) => v.remote?.startsWith('alias:')).map((v) => [v.remote!.slice(6), connColour(x, v.remote!)]))),
+  );
+  const aliasColour = (a: string): string => JSON.parse(aliasColours)[a] ?? '';
   const liveTarget = (open: string, target: string) => sessions.some((s) => s.open === open && s.target === target && s.state === 'connected');
   const m = (s: string) => s.toLowerCase().includes(q.toLowerCase());
   const shown = profiles.filter((p) => m(p.name) || m(p.ssh.host) || m(p.serial.port) || m(p.folder));
@@ -130,8 +145,9 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
             ssh.map((h) => (
               <div
                 key={h.alias}
-                className={`conn ${selected === 'alias:' + h.alias ? 'selected' : ''}`}
-                onClick={() => setState({ selectedConn: 'alias:' + h.alias })}
+                className={`conn ${selected === 'alias:' + h.alias ? 'selected' : ''} ${aliasColour(h.alias) ? 'sess-mark' : ''}`}
+                style={sessStyle(aliasColour(h.alias))}
+                onClick={() => selectConnection('alias:' + h.alias)}
                 onDoubleClick={() => connect('alias', h.alias)}
                 title={`${h.user ? h.user + '@' : ''}${h.hostName} · double-click to connect`}
               >
@@ -145,7 +161,7 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
           'Workstation',
           <div
             className={`conn ${selected === 'local' ? 'selected' : ''}`}
-            onClick={() => setState({ selectedConn: 'local' })}
+            onClick={() => selectConnection('local')}
             onDoubleClick={() => openSession('local', '')}
             title="Double-click to open a local shell"
           >
@@ -247,40 +263,68 @@ function ProjectTree() {
   );
 }
 
-function RemoteBrowser() {
-  const session = useStore((s) => activeSession(s));
-  const allSessions = useStore((s) => s.sessions);
-  const sshSessions = allSessions.filter((x) => x.kind === 'ssh' && x.state === 'connected');
-  const [pick, setPick] = useState<string | null>(null);
-  const target = sshSessions.find((x) => x.sid === pick) ?? (session?.kind === 'ssh' && session.state === 'connected' ? session : sshSessions[0]);
-  const [listing, setListing] = useState<RemoteListing | null>(null);
-  const [path, setPath] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const activeFile = useStore((s) => s.activeFile);
-  const edits = useRef(0);
+const fmtClock = (t: number) => new Date(t).toTimeString().slice(0, 8);
+const parentDir = (p: string) => (p === '/' ? '/' : p.replace(/\/[^/]+$/, '') || '/');
+const joinPath = (dir: string, name: string) => (name.startsWith('/') ? name : `${dir === '/' ? '' : dir}/${name}`);
+/** Scroll position per connection and folder, so switching back lands where you were. */
+const remoteScroll = new Map<string, number>();
 
-  const go = async (dir: string) => {
-    if (!target?.remote) return;
-    setBusy(true);
-    const before = edits.current;
-    try {
-      const l = await backend.remoteList(target.remote, dir);
-      setListing(l);
-      // Don't overwrite what the user is typing while a listing loads.
-      if (edits.current === before) setPath(l.dir);
-      setErr(null);
-    } catch (e) {
-      setErr(errText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+type Edit = { kind: 'touch' | 'mkdir' | 'rename'; path?: string; value: string } | { kind: 'delete'; path: string; dir: boolean };
+
+/**
+ * Files on one SSH connection. Which connection is a persistent target (kept
+ * through reconnects), each with its own folder, listing and selection, so
+ * replies for one connection can never show under another.
+ */
+function RemoteBrowser() {
+  const sessions = useStore((s) => s.sessions);
+  const chosen = useStore((s) => s.remoteTarget);
+  const active = useStore((s) => activeSession(s));
+  const follow = useStore((s) => s.followSession);
+  // Connections with a terminal (open or closed) or open documents.
+  const targets = useStore((s) => {
+    const t = new Set<string>();
+    s.sessions.forEach((x) => x.kind === 'ssh' && x.remote && t.add(x.remote));
+    s.files.forEach((f) => f.remote && t.add(f.remote.target));
+    return [...t].join('\n');
+  }).split('\n').filter(Boolean);
+  const target =
+    (chosen && targets.includes(chosen) ? chosen : null) ??
+    (active?.kind === 'ssh' && active.remote ? active.remote : null) ??
+    sessions.find((x) => x.kind === 'ssh' && x.state === 'connected')?.remote ??
+    targets[0] ?? null;
+  const nav = useStore((s) => (target ? s.remoteNav[target] : undefined));
+  const link = useStore((s) => (target ? linkState(s, target) : 'disconnected'));
+  const label = useStore((s) => (target ? targetLabel(s, target) : ''));
+  const host = useStore((s) => (target ? targetHost(s, target) : ''));
+  const colour = useStore((s) => (target ? connColour(s, target) : ''));
+  const activeFile = useStore((s) => s.activeFile);
+  const [path, setPath] = useState('');
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [, tick] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const typed = useRef(false);
+
+  // First look at a connection, or it came back: list it.
   useEffect(() => {
-    setListing(null);
-    if (target?.remote) go('');
+    if (target && link === 'connected' && !nav?.listing && !nav?.loading) void loadRemote(target, nav?.dir ?? '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target?.sid]);
+  }, [target, link]);
+  // The path box shows the folder on display unless the user is typing.
+  useEffect(() => {
+    if (!typed.current) setPath(nav?.dir ?? '');
+  }, [nav?.dir, target]);
+  useEffect(() => setEdit(null), [target]);
+  // Restore the scroll position for this connection and folder.
+  const scrollKey = `${target}::${nav?.listing?.dir ?? ''}`;
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = remoteScroll.get(scrollKey) ?? 0;
+  }, [scrollKey]);
+  // "Refreshed 20 s ago" stays roughly current.
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(t);
+  }, []);
 
   if (!target) {
     return (
@@ -289,49 +333,152 @@ function RemoteBrowser() {
       </div>
     );
   }
-  const up = listing ? (listing.dir === '/' ? '/' : listing.dir.replace(/\/[^/]+$/, '') || '/') : '/';
+  const live = link === 'connected';
+  const dir = nav?.listing?.dir ?? nav?.dir ?? '';
+  const go = (d: string) => {
+    typed.current = false;
+    if (list.current) remoteScroll.set(scrollKey, list.current.scrollTop);
+    void loadRemote(target, d, null);
+  };
+  const refresh = () => {
+    if (list.current) remoteScroll.set(scrollKey, list.current.scrollTop);
+    void loadRemote(target, dir);
+  };
+  const upload = async () => {
+    const picked = await openDialog({ multiple: true, directory: false, title: `Upload to ${label}:${dir}` });
+    const files = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    if (files.length) await remoteUpload(target, dir, files);
+  };
+  const folderItems: MenuItem[] = [
+    { label: 'Refresh Directory', onClick: refresh, disabled: !live },
+    'sep',
+    { label: 'New File…', onClick: () => setEdit({ kind: 'touch', value: '' }), disabled: !live || !dir },
+    { label: 'New Folder…', onClick: () => setEdit({ kind: 'mkdir', value: '' }), disabled: !live || !dir },
+    { label: 'Upload Files Here…', onClick: () => void upload(), disabled: !live || !dir },
+    'sep',
+    { label: 'Copy Folder Path', onClick: () => void navigator.clipboard.writeText(dir) },
+  ];
+  const entryMenu = (e: React.MouseEvent, en: { path: string; name: string; dir: boolean }) => {
+    selectRemoteEntry(target, en.path);
+    openMenu(e, [
+      { header: `${label}: ${en.name}` },
+      en.dir
+        ? { label: 'Open Folder', onClick: () => go(en.path), disabled: !live }
+        : { label: 'Open in Editor', onClick: () => openEntry(en.path), disabled: !live },
+      { label: 'Rename or Move…', onClick: () => setEdit({ kind: 'rename', path: en.path, value: en.path }), disabled: !live },
+      { label: en.dir ? 'Delete Empty Folder…' : 'Delete…', danger: true, onClick: () => setEdit({ kind: 'delete', path: en.path, dir: en.dir }), disabled: !live },
+      { label: 'Copy Remote Path', onClick: () => void navigator.clipboard.writeText(en.path) },
+      { label: 'Copy Host and Remote Path', onClick: () => void navigator.clipboard.writeText(`${host}:${en.path}`) },
+      'sep',
+      ...folderItems,
+    ]);
+  };
+  const openEntry = (p: string) => openRemoteFile(target, label, p).catch((x) => notify(`Could not open ${label}:${p}: ${errText(x)}`));
+  const submitEdit = async () => {
+    if (!edit || edit.kind === 'delete') return;
+    const v = edit.value.trim();
+    if (!v || v.includes('\0')) return;
+    const ok =
+      edit.kind === 'rename'
+        ? await remoteOp(target, 'rename', edit.path!, joinPath(parentDir(edit.path!), v))
+        : await remoteOp(target, edit.kind, joinPath(dir, v));
+    if (ok) setEdit(null);
+  };
+  const others = targets.filter((t) => t !== target);
+  const switchTo = (t: string) => setState(follow ? { remoteTarget: t, selectedConn: t.startsWith('alias:') ? t : `profile:${t}` } : { remoteTarget: t });
+
   return (
-    <div className="panel-body tree" style={{ paddingLeft: 4 }}>
-      <div className="tree-toolbar">
-        <span className="chip warn">REMOTE</span>
-        {sshSessions.length > 1 ? (
-          <select value={target.sid} onChange={(e) => setPick(e.target.value)}>
-            {sshSessions.map((s) => <option key={s.sid} value={s.sid}>{s.label}</option>)}
+    <div className="panel-body tree remote-browser" style={{ paddingLeft: 4 }} onContextMenu={(e) => openMenu(e, [{ header: `${label}: ${dir || '…'}` }, ...folderItems])}>
+      <div className="remote-head sess-mark" style={sessStyle(colour)} title={`${label} · ${host}${nav?.listing ? '' : ''}`}>
+        <span className={`dot ${live ? '' : link === 'connecting' ? 'warn' : 'off'}`} />
+        {others.length ? (
+          <select value={target} onChange={(e) => switchTo(e.target.value)} aria-label="Connection to browse">
+            {targets.map((t) => <option key={t} value={t}>{targetLabel(getState(), t)}{linkState(getState(), t) === 'connected' ? '' : ' (disconnected)'}</option>)}
           </select>
         ) : (
-          <strong>{target.label}</strong>
+          <strong className="sess-label">{label}</strong>
+        )}
+        <span className="remote-host">{host}</span>
+        <button
+          className={`chip follow ${follow ? 'on' : ''}`}
+          title={follow ? 'Follow Active Session is on: editor, terminal and this browser follow each other. Click to turn off.' : 'Follow Active Session is off: panels stay independent. Click to turn on.'}
+          aria-pressed={follow}
+          onClick={() => setState({ followSession: !follow })}
+        >FOLLOW</button>
+      </div>
+      <form className="remote-path" onSubmit={(e) => { e.preventDefault(); go(path); }}>
+        <input value={path} onChange={(e) => { typed.current = true; setPath(e.target.value); }} spellCheck={false} aria-label="Remote folder" />
+        <button className="btn tiny" disabled={!live}>Go</button>
+        <button type="button" className={`iconbtn small refresh ${nav?.loading ? 'spinning' : ''}`} title={`Refresh ${dir || 'this folder'} (no reconnect)`} aria-label="Refresh" disabled={!live || !dir} onClick={refresh}>⟳</button>
+      </form>
+      <div className="remote-status">
+        {!live ? (
+          <>
+            <span>{link === 'connecting' ? `${label} is connecting…` : `${label} is disconnected${nav?.listing ? '; showing the last listing' : ''}.`}</span>
+            {link === 'disconnected' && <button className="btn tiny primary" onClick={() => reconnectTarget(target)}>Reconnect</button>}
+          </>
+        ) : nav?.loading ? (
+          <span>Refreshing…</span>
+        ) : nav?.refreshedAt ? (
+          <span title={new Date(nav.refreshedAt).toString()}>Refreshed {fmtClock(nav.refreshedAt)}</span>
+        ) : null}
+        {sessionsFor(getState(), target).length === 0 && <span className="muted">no terminal open</span>}
+      </div>
+      {nav?.error && live && <div className="note bad-note">{nav.error}</div>}
+      {edit && edit.kind !== 'delete' && (
+        <form className="remote-edit" onSubmit={(e) => { e.preventDefault(); void submitEdit(); }}>
+          <span>{edit.kind === 'touch' ? 'New file in' : edit.kind === 'mkdir' ? 'New folder in' : 'Rename or move'} {edit.kind === 'rename' ? '' : dir}</span>
+          <input
+            autoFocus
+            value={edit.value}
+            spellCheck={false}
+            placeholder={edit.kind === 'rename' ? 'new name, or a full path to move' : 'name'}
+            onChange={(e) => setEdit({ ...edit, value: e.target.value })}
+            onKeyDown={(e) => e.key === 'Escape' && setEdit(null)}
+          />
+          <button className="btn tiny primary">{edit.kind === 'rename' ? 'Rename' : 'Create'}</button>
+          <button type="button" className="btn tiny" onClick={() => setEdit(null)}>Cancel</button>
+        </form>
+      )}
+      {edit?.kind === 'delete' && (
+        <div className="remote-edit danger">
+          <span>Delete {edit.dir ? 'the empty folder' : ''} <b>{edit.path}</b> on <b>{label}</b>?</span>
+          <button className="btn tiny danger" autoFocus onClick={() => void remoteOp(target, 'delete', edit.path).then((ok) => ok && setEdit(null))}>Delete on {label}</button>
+          <button className="btn tiny" onClick={() => setEdit(null)}>Cancel</button>
+        </div>
+      )}
+      <div className={`remote-list ${live ? '' : 'stale'}`} ref={list} onScroll={(e) => remoteScroll.set(scrollKey, e.currentTarget.scrollTop)}>
+        {nav?.listing && (
+          <>
+            {nav.listing.dir !== '/' && (
+              <div className="tree-row" onClick={() => live && go(parentDir(nav.listing!.dir))}>
+                <span className="twisty" />
+                <IconFolder className="ico-folder" />
+                <span className="name">..</span>
+              </div>
+            )}
+            {nav.listing.entries.map((e) => (
+              <div
+                key={e.path}
+                className={`tree-row ${activeFile === `${target}::${e.path}` ? 'active' : ''} ${nav.selected === e.path ? 'picked' : ''}`}
+                onClick={() => {
+                  selectRemoteEntry(target, e.path);
+                  if (!live) return;
+                  if (e.dir) go(e.path);
+                  else openEntry(e.path);
+                }}
+                onContextMenu={(ev) => entryMenu(ev, e)}
+                title={`${label}:${e.path}`}
+              >
+                <span className="twisty" />
+                {e.dir ? <IconFolder className="ico-folder" /> : <IconFile className="ico-file" />}
+                <span className="name">{e.name}</span>
+              </div>
+            ))}
+            {nav.listing.entries.length === 0 && <div className="empty-line">Empty folder</div>}
+          </>
         )}
       </div>
-      <form className="remote-path" onSubmit={(e) => { e.preventDefault(); edits.current = 0; go(path); }}>
-        <input value={path} onChange={(e) => { edits.current++; setPath(e.target.value); }} spellCheck={false} aria-label="Remote folder" />
-        <button className="btn tiny" disabled={busy}>Go</button>
-      </form>
-      {err && <div className="note">{err}</div>}
-      {listing && (
-        <>
-          {listing.dir !== '/' && (
-            <div className="tree-row" onClick={() => go(up)}>
-              <span className="twisty" />
-              <IconFolder className="ico-folder" />
-              <span className="name">..</span>
-            </div>
-          )}
-          {listing.entries.map((e) => (
-            <div
-              key={e.path}
-              className={`tree-row ${activeFile === `${target.remote}::${e.path}` ? 'active' : ''}`}
-              onClick={() =>
-                e.dir ? go(e.path) : openRemoteFile(target.remote!, target.label, e.path).catch((x) => notify(`Could not open ${e.path}: ${errText(x)}`))
-              }
-              title={e.path}
-            >
-              <span className="twisty" />
-              {e.dir ? <IconFolder className="ico-folder" /> : <IconFile className="ico-file" />}
-              <span className="name">{e.name}</span>
-            </div>
-          ))}
-        </>
-      )}
     </div>
   );
 }
