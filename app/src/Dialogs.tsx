@@ -652,6 +652,10 @@ function ImportDialog() {
     }
   };
   const browse = async () => {
+    // Android's picker returns a content:// link the backend cannot open as a
+    // path; the Import tab reads the chosen file in the page and also takes
+    // CrossTerm 0.x files.
+    if (IS_ANDROID) return setState({ dialog: { kind: 'profiles-io', tab: 'import' } });
     const f = await openDialog({ multiple: false, directory: false, filters: [{ name: 'CrossTerm profiles', extensions: ['json'] }] });
     if (typeof f === 'string') preview(f);
   };
