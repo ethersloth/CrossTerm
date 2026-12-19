@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { onBackButtonPress } from '@tauri-apps/api/app';
 import { activeSession, getState, setState, subscribe, useStore } from './store';
 import { ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
 import { EditorPanel } from './panels/EditorPanel';
@@ -7,7 +8,7 @@ import { TelemetryPanel } from './panels/TelemetryPanel';
 import { AssistantPanel } from './panels/AssistantPanel';
 import { MediaPanel } from './panels/MediaPanel';
 import { sessStyle } from './session';
-import { armCtrl, onCtrlArmed, sendToSession, tabTitle } from './term/manager';
+import { IS_ANDROID, armCtrl, onCtrlArmed, sendToSession, tabTitle } from './term/manager';
 import { IconGear, IconPalette } from './ui/icons';
 
 /** Phones in portrait: one panel at a time, tabs at the bottom. */
@@ -103,6 +104,8 @@ export function CompactApp() {
     return () => void off();
   }, []);
 
+  useAndroidBack(tab !== 'hosts', () => setTab('hosts'));
+
   const show = (t: Tab) => ({ display: tab === t ? 'flex' : 'none' });
   return (
     <div className="compact">
@@ -122,4 +125,32 @@ export function CompactApp() {
       </nav>
     </div>
   );
+}
+
+/**
+ * Android Back: closes an open dialog, else returns to Hosts (`toHosts`).
+ * With nothing to close, the listener is removed so Android's own Back
+ * applies, which sends the app to the background (sessions keep running)
+ * instead of quitting.
+ */
+function useAndroidBack(offHosts: boolean, toHosts: () => void) {
+  const dialog = useStore((s) => s.dialog);
+  const active = !!dialog || offHosts;
+  const goHosts = useRef(toHosts);
+  goHosts.current = toHosts;
+  useEffect(() => {
+    if (!IS_ANDROID || !active) return;
+    let gone = false;
+    let off: (() => void) | null = null;
+    onBackButtonPress(() => {
+      if (getState().dialog) setState({ dialog: null });
+      else goHosts.current();
+    })
+      .then((l) => (gone ? void l.unregister() : (off = () => void l.unregister())))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [active]);
 }

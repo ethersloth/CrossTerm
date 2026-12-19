@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { backend, type AiAccount, type AiAccounts, type CopilotSignIn, type CopilotStatus, type ImportReport, type Profile, type Settings } from './backend';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { backend, type AiAccount, type AiAccounts, type CopilotSignIn, type CopilotStatus, type ImportMode, type ImportReport, type Profile, type ProfileImportReport, type Settings } from './backend';
 import { errText, getState, notify, openSession, setAppearance, setState, useStore } from './store';
 import { chooseProjectFolder, reloadProfiles } from './panels/Sidebar';
 import { CATEGORIES, allThemes } from './theme/themes';
 import { AppearanceDialog } from './AppearanceDialog';
+import { IS_ANDROID } from './term/manager';
 
 const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
@@ -695,6 +696,8 @@ export function Dialogs() {
   if (d.kind === 'settings') return <SettingsDialog />;
   if (d.kind === 'ai') return <AiDialog />;
   if (d.kind === 'appearance') return <AppearanceDialog section={d.section} />;
+  // Nothing to export yet (a new install): start where the user is headed.
+  if (d.kind === 'profiles-io') return <ProfilesIoDialog initialTab={d.tab ?? (getState().profiles.length ? 'export' : 'import')} />;
   return <ImportDialog />;
 }
 
@@ -702,4 +705,169 @@ export function Dialogs() {
 function FollowToggle() {
   const on = useStore((s) => s.followSession);
   return <input type="checkbox" checked={on} onChange={(e) => setState({ followSession: e.target.checked })} />;
+}
+
+/**
+ * Moving profiles between devices (PC ⇄ phone). Profiles hold no passwords,
+ * so an export carries names, addresses, users, key paths and saved commands.
+ */
+function ProfilesIoDialog({ initialTab }: { initialTab: 'export' | 'import' }) {
+  const [tab, setTab] = useState(initialTab);
+  return (
+    <Modal
+      title="Import / export profiles"
+      className="profiles-io"
+      footer={
+        <>
+          <button className="btn" onClick={() => setState({ dialog: { kind: 'import' } })} title="Find and import a CrossTerm 0.x profile file on this device">From CrossTerm 0.x…</button>
+          <span className="spacer" />
+          <button className="btn" onClick={() => setState({ dialog: null })}>Close</button>
+        </>
+      }
+    >
+      <div className="seg" role="tablist">
+        <button role="tab" aria-selected={tab === 'export'} className={tab === 'export' ? 'on' : ''} onClick={() => setTab('export')}>Export</button>
+        <button role="tab" aria-selected={tab === 'import'} className={tab === 'import' ? 'on' : ''} onClick={() => setTab('import')}>Import</button>
+      </div>
+      {tab === 'export' ? <ExportProfiles /> : <ImportProfiles />}
+    </Modal>
+  );
+}
+
+const exportName = () => `crossterm-profiles-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.json`;
+
+function ExportProfiles() {
+  const profiles = useStore((s) => s.profiles);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(getState().profiles.map((p) => p.id)));
+  const [result, setResult] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const ids = profiles.filter((p) => picked.has(p.id)).map((p) => p.id);
+  const all = ids.length === profiles.length;
+  const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const keys = profiles.filter((p) => picked.has(p.id) && p.kind === 'ssh' && p.ssh.identityFile).length;
+
+  const save = async () => {
+    setErr(null);
+    try {
+      if (IS_ANDROID) {
+        const r = await backend.profilesExport(ids);
+        setResult(r.path ? `Saved ${r.count} profile(s) to ${r.path}` : 'No Download folder here: use Copy instead.');
+        return;
+      }
+      const dest = await saveDialog({ defaultPath: exportName(), filters: [{ name: 'CrossTerm profiles', extensions: ['json'] }] });
+      if (!dest) return;
+      const r = await backend.profilesExport(ids, dest.endsWith('.json') ? dest : `${dest}.json`);
+      setResult(`Saved ${r.count} profile(s) to ${r.path}`);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const copy = async () => {
+    setErr(null);
+    try {
+      const r = await backend.profilesExport(ids, undefined);
+      await navigator.clipboard.writeText(r.text);
+      setResult(`Copied ${r.count} profile(s) to the clipboard`);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  if (!profiles.length) return <div className="pio"><div className="note">No saved profiles to export yet.</div></div>;
+  return (
+    <div className="pio">
+      <div className="field-note">
+        No passwords are included (CrossTerm never stores them). Key files are not copied, only their paths: put the keys in <code>~/.ssh</code> on the other device.
+      </div>
+      <label className="pio-all">
+        <input type="checkbox" checked={all} onChange={() => setPicked(all ? new Set() : new Set(profiles.map((p) => p.id)))} /> All profiles ({profiles.length})
+      </label>
+      <ul className="pio-list">
+        {profiles.map((p) => (
+          <li key={p.id}>
+            <label>
+              <input type="checkbox" checked={picked.has(p.id)} onChange={() => toggle(p.id)} />
+              <span className="name">{p.name}</span>
+              <span className="muted">{p.kind === 'ssh' ? `${p.ssh.user ? p.ssh.user + '@' : ''}${p.ssh.host}` : p.kind === 'serial' ? p.serial.port : 'local shell'}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      {keys > 0 && <div className="field-note">{keys} of these use a key file; copy the keys separately.</div>}
+      <div className="pio-actions">
+        <button className="btn primary" disabled={!ids.length} onClick={save}>{IS_ANDROID ? 'Save to Download' : 'Save to file…'}</button>
+        <button className="btn" disabled={!ids.length} onClick={copy}>Copy to clipboard</button>
+      </div>
+      {result && <div className="note ok">{result}</div>}
+      {err && <div className="note bad">{err}</div>}
+    </div>
+  );
+}
+
+function ImportProfiles() {
+  const [text, setText] = useState('');
+  const [from, setFrom] = useState('');
+  const [mode, setMode] = useState<ImportMode>('skip');
+  const [report, setReport] = useState<ProfileImportReport | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    setDone(false);
+    if (!text.trim()) return setReport(null);
+    backend.profilesImport(text, mode, true).then((r) => { setReport(r); setErr(null); }).catch((e) => { setReport(null); setErr(errText(e)); });
+  }, [text, mode]);
+
+  // The system file picker works on desktop and Android alike; the page reads the file.
+  const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 8 * 1024 * 1024) return setErr('That file is too large for a profile list.');
+    f.text().then((t) => { setText(t); setFrom(f.name); }).catch((x) => setErr(errText(x)));
+  };
+  const run = async () => {
+    try {
+      const r = await backend.profilesImport(text, mode, false);
+      setReport(r);
+      setDone(true);
+      await reloadProfiles();
+      notify(`Imported ${r.added.length + r.replaced.length} profile(s)`, 'info');
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const n = report ? report.added.length + report.replaced.length : 0;
+  return (
+    <div className="pio">
+      <div className="pio-actions">
+        <label className="btn primary file-btn">
+          Choose file…
+          <input type="file" onChange={pick} />
+        </label>
+        {!IS_ANDROID && (
+          <button className="btn" onClick={() => navigator.clipboard.readText().then((t) => { setText(t); setFrom('clipboard'); }).catch(() => setErr('Could not read the clipboard; paste below instead.'))}>Paste from clipboard</button>
+        )}
+      </div>
+      <textarea className="pio-text" spellCheck={false} placeholder={IS_ANDROID ? "…or long-press here and Paste an export" : "…or paste an export here"} value={text} onChange={(e) => { setText(e.target.value); setFrom('pasted text'); }} />
+      <fieldset className="pio-mode">
+        <legend>Profiles you already have</legend>
+        {([['skip', 'Keep mine'], ['replace', 'Replace with imported'], ['copy', 'Add as copies']] as [ImportMode, string][]).map(([m, l]) => (
+          <label key={m}><input type="radio" name="pio-mode" checked={mode === m} onChange={() => setMode(m)} /> {l}</label>
+        ))}
+      </fieldset>
+      {report && (
+        <div className="pio-report">
+          <div className="field-note">{report.source}{from ? ` · ${from}` : ''}</div>
+          {report.added.length > 0 && <><div className="subhead">{done ? 'Added' : 'Will add'} ({report.added.length})</div><ul className="import-list">{report.added.map((a, i) => <li key={i}>{a}</li>)}</ul></>}
+          {report.replaced.length > 0 && <><div className="subhead">{done ? 'Replaced' : 'Will replace'} ({report.replaced.length})</div><ul className="import-list">{report.replaced.map((a, i) => <li key={i}>{a}</li>)}</ul></>}
+          {report.skipped.length > 0 && <><div className="subhead">Skipped ({report.skipped.length})</div><ul className="import-list muted">{report.skipped.map((a, i) => <li key={i}>{a}</li>)}</ul></>}
+          {report.warnings.length > 0 && <><div className="subhead">Check</div><ul className="import-list warn">{report.warnings.map((a, i) => <li key={i}>{a}</li>)}</ul></>}
+        </div>
+      )}
+      {err && <div className="note bad">{err}</div>}
+      <div className="pio-actions">
+        {done ? <span className="note ok">Done. The previous list is kept as profiles.json.bak.</span> : <button className="btn primary" disabled={!n} onClick={run}>Import {n}</button>}
+      </div>
+    </div>
+  );
 }

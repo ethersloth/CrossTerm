@@ -92,6 +92,16 @@ export interface ImportReport {
   dryRun: boolean;
 }
 
+export interface ProfileImportReport {
+  source: string;
+  added: string[];
+  replaced: string[];
+  skipped: string[];
+  warnings: string[];
+  dryRun: boolean;
+}
+export type ImportMode = 'skip' | 'replace' | 'copy';
+
 export interface FsEntry {
   name: string;
   path: string;
@@ -280,6 +290,9 @@ export const backend = {
   saveProfile: (profile: Profile) => invoke<Profile>('ct_profile_save', { profile }),
   deleteProfile: (id: string) => invoke<void>('ct_profile_delete', { id }),
   legacyImport: (dryRun: boolean, path?: string) => invoke<ImportReport>('ct_legacy_import', { dryRun, path: path ?? null }),
+  /** All profiles when `ids` is omitted. Writes to `dest` (desktop) or Download (Android); always returns the text. */
+  profilesExport: (ids?: string[], dest?: string) => invoke<{ text: string; count: number; path: string | null }>('ct_profiles_export', { ids: ids ?? null, dest: dest ?? null }),
+  profilesImport: (text: string, mode: ImportMode, dryRun: boolean) => invoke<ProfileImportReport>('ct_profiles_import', { text, mode, dryRun }),
 
   settings: () => invoke<Settings>('ct_settings_get'),
   saveSettings: (settings: Settings) => invoke<Settings>('ct_settings_set', { settings }),

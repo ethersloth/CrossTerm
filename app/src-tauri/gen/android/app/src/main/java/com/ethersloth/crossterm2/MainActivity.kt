@@ -2,6 +2,7 @@ package com.ethersloth.crossterm2
 
 import android.os.Bundle
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -11,6 +12,15 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // Back with nothing left to close (no dialog, already on Hosts) would
+    // finish the activity, and the app process with it, dropping every SSH
+    // session. Send the app to the background instead, like Home. Added
+    // first, so Tauri's own back handlers (the page's listener) run before it.
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        moveTaskToBack(true)
+      }
+    })
     // Edge-to-edge windows are not resized for the on-screen keyboard: keep
     // the page clear of the system bars and the keyboard, so the terminal's
     // key row and the tab bar stay visible while typing.

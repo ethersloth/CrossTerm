@@ -464,9 +464,287 @@ pub fn ct_legacy_import(st: State<AppState>, path: Option<String>, dry_run: bool
     Ok(ImportReport { source: Some(source.display().to_string()), added, skipped, dry_run })
 }
 
+// ---------- export / import between devices ----------
+
+/// The export file: profiles only. Nothing secret exists to leave out
+/// (passwords are never stored), but key *paths* are included as written.
+#[derive(Serialize, Deserialize)]
+struct ExportFile {
+    format: String,
+    version: u32,
+    exported: String,
+    profiles: Vec<Profile>,
+}
+const EXPORT_FORMAT: &str = "crossterm-profiles";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    text: String,
+    count: usize,
+    /// Where it was written, if anywhere.
+    path: Option<String>,
+}
+
+fn export_text(st: &AppState, ids: &Option<Vec<String>>) -> Res<(String, usize)> {
+    let profiles: Vec<Profile> = load(st).into_iter().filter(|p| ids.as_ref().is_none_or(|ids| ids.contains(&p.id))).collect();
+    let n = profiles.len();
+    let file = ExportFile {
+        format: EXPORT_FORMAT.into(),
+        version: 1,
+        exported: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+        profiles,
+    };
+    Ok((serde_json::to_string_pretty(&file).map_err(err)?, n))
+}
+
+/// Android: a new file in the shared Download folder (apps may create files
+/// there without a storage permission on Android 11+).
+#[cfg(target_os = "android")]
+fn default_export_path() -> Option<PathBuf> {
+    let dir = PathBuf::from("/storage/emulated/0/Download");
+    dir.is_dir().then(|| {
+        let stem = format!("crossterm-profiles-{}", chrono::Local::now().format("%Y%m%d-%H%M"));
+        (0..100)
+            .map(|i| dir.join(if i == 0 { format!("{stem}.json") } else { format!("{stem}-{i}.json") }))
+            .find(|p| !p.exists())
+            .unwrap_or_else(|| dir.join(format!("{stem}.json")))
+    })
+}
+#[cfg(not(target_os = "android"))]
+fn default_export_path() -> Option<PathBuf> {
+    None
+}
+
+/// Exports the chosen profiles (all when `ids` is None). Writes to `dest`
+/// when given (desktop Save dialog), else on Android to Download; always
+/// returns the text so it can be copied instead.
+#[tauri::command]
+pub fn ct_profiles_export(st: State<AppState>, ids: Option<Vec<String>>, dest: Option<String>) -> Res<ExportResult> {
+    let (text, count) = export_text(&st, &ids)?;
+    let target = dest.map(PathBuf::from).or_else(default_export_path);
+    let path = match target {
+        Some(p) => {
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                return Err("export files end in .json".into());
+            }
+            let tmp = p.with_extension("json.tmp");
+            std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("could not write {}: {e}", p.display())
+            })?;
+            Some(p.display().to_string())
+        }
+        None => None,
+    };
+    Ok(ExportResult { text, count, path })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileImportReport {
+    /// What the file was: CrossTerm 2 export, CrossTerm 2 profiles.json, or CrossTerm 0.x.
+    source: String,
+    added: Vec<String>,
+    replaced: Vec<String>,
+    skipped: Vec<String>,
+    warnings: Vec<String>,
+    dry_run: bool,
+}
+
+fn match_key(p: &Profile) -> String {
+    format!("{}|{}|{}|{}|{}", p.kind, p.name.to_lowercase(), p.ssh.host.to_lowercase(), p.ssh.port, p.serial.port)
+}
+
+/// Imports profiles from text: a CrossTerm export, a CrossTerm 2
+/// profiles.json, or a CrossTerm 0.x profile file. A profile already present
+/// (same id, or same kind, name and address) is kept (`skip`), overwritten
+/// keeping its id (`replace`), or added again as a copy (`copy`).
+#[tauri::command]
+pub fn ct_profiles_import(st: State<AppState>, text: String, mode: String, dry_run: bool) -> Res<ProfileImportReport> {
+    let _g = st.profiles_lock.lock().unwrap();
+    let mut all = load(&st);
+    let report = import_into(&mut all, &text, &mode, dry_run)?;
+    if !dry_run && (!report.added.is_empty() || !report.replaced.is_empty()) {
+        write(&st, &all)?;
+    }
+    Ok(report)
+}
+
+/// A key path from another device (`/home/me/.ssh/id_ed25519`) rarely exists
+/// here. When it does not but a key with the same file name is in this
+/// device's ~/.ssh, use that; otherwise leave it and say so.
+fn localise_key(p: &mut Profile, home: Option<&Path>) -> Option<String> {
+    if p.kind != "ssh" || p.ssh.identity_file.is_empty() {
+        return None;
+    }
+    let f = p.ssh.identity_file.clone();
+    let expand = |f: &str| f.strip_prefix("~/").and_then(|r| home.map(|h| h.join(r))).unwrap_or_else(|| PathBuf::from(f));
+    if expand(&f).is_file() {
+        return None;
+    }
+    let name = Path::new(&f).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !name.is_empty() && home.is_some_and(|h| h.join(".ssh").join(name).is_file()) {
+        p.ssh.identity_file = format!("~/.ssh/{name}");
+        return Some(format!("{}: key {f} is not here; using ~/.ssh/{name} instead", p.name));
+    }
+    Some(format!("{}: key file {f} is not on this device; copy it to ~/.ssh or edit the profile", p.name))
+}
+
+fn import_into(all: &mut Vec<Profile>, text: &str, mode: &str, dry_run: bool) -> Res<ProfileImportReport> {
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("that file is unexpectedly large for a profile list".into());
+    }
+    if !["skip", "replace", "copy"].contains(&mode) {
+        return Err("unknown import mode".into());
+    }
+    let json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("not a JSON profile file ({e})"))?;
+    let (list, is_export) = match &json {
+        serde_json::Value::Array(a) => (a.clone(), false),
+        serde_json::Value::Object(o) => (
+            o.get("profiles").and_then(|p| p.as_array()).cloned().ok_or("no profiles in this file")?,
+            o.get("format").and_then(|f| f.as_str()) == Some(EXPORT_FORMAT),
+        ),
+        _ => return Err("not a CrossTerm profile file".into()),
+    };
+    // CrossTerm 2 profiles carry a `kind`; CrossTerm 0.x ones do not.
+    let modern = list.first().is_some_and(|v| v.get("kind").is_some());
+    let source = if is_export { "CrossTerm export" } else if modern { "CrossTerm 2 profiles.json" } else { "CrossTerm 0.x profiles" };
+
+    let (mut added, mut replaced, mut skipped, mut warnings) = (vec![], vec![], vec![], vec![]);
+    for v in list.iter().take(2000) {
+        let parsed = if modern {
+            serde_json::from_value::<Profile>(v.clone()).map_err(|e| format!("a profile could not be read: {e}"))
+        } else {
+            convert_legacy(v)
+        };
+        let mut p = match parsed {
+            Ok(p) => p,
+            Err(e) => {
+                skipped.push(e);
+                continue;
+            }
+        };
+        p.name = p.name.trim().to_string();
+        if p.id.is_empty() || crate::valid_id(&p.id).is_err() {
+            p.id = uuid::Uuid::new_v4().to_string();
+        }
+        if let Err(e) = validate(&p) {
+            skipped.push(format!("{}: {e}", if p.name.is_empty() { "unnamed" } else { &p.name }));
+            continue;
+        }
+        let existing = all.iter().position(|e| e.id == p.id).or_else(|| all.iter().position(|e| match_key(e) == match_key(&p)));
+        if existing.is_some() && mode == "skip" {
+            skipped.push(format!("{}: already here (kept yours)", p.name));
+            continue;
+        }
+        if let Some(w) = localise_key(&mut p, home_dir().as_deref()) {
+            warnings.push(w);
+        }
+        match (existing, mode) {
+            (Some(i), "replace") => {
+                p.id = all[i].id.clone();
+                replaced.push(p.name.clone());
+                all[i] = p;
+            }
+            (Some(_), _) => {
+                // copy
+                p.id = uuid::Uuid::new_v4().to_string();
+                p.name = format!("{} (imported)", p.name);
+                added.push(p.name.clone());
+                all.push(p);
+            }
+            (None, _) => {
+                added.push(p.name.clone());
+                all.push(p);
+            }
+        }
+    }
+    Ok(ProfileImportReport { source: source.into(), added, replaced, skipped, warnings, dry_run })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ssh(id: &str, name: &str, host: &str) -> Profile {
+        Profile { id: id.into(), name: name.into(), kind: "ssh".into(), ssh: SshCfg { host: host.into(), port: 22, ..Default::default() }, ..Default::default() }
+    }
+
+    fn export_of(ps: Vec<Profile>) -> String {
+        serde_json::to_string(&ExportFile { format: EXPORT_FORMAT.into(), version: 1, exported: String::new(), profiles: ps }).unwrap()
+    }
+
+    #[test]
+    fn import_modes_handle_existing_profiles() {
+        let mine = vec![ssh("a", "PLC", "10.0.0.5")];
+        // Same name and address under another id counts as the same profile.
+        let text = export_of(vec![ssh("zz", "PLC", "10.0.0.5"), ssh("b", "Gateway", "10.0.0.1")]);
+
+        let mut all = mine.clone();
+        let r = import_into(&mut all, &text, "skip", false).unwrap();
+        assert_eq!((r.added.len(), r.replaced.len(), r.skipped.len(), all.len()), (1, 0, 1, 2));
+        assert_eq!(r.source, "CrossTerm export");
+
+        let mut all = mine.clone();
+        let mut changed = ssh("zz", "PLC", "10.0.0.5");
+        changed.ssh.user = "admin".into();
+        let r = import_into(&mut all, &export_of(vec![changed]), "replace", false).unwrap();
+        assert_eq!(r.replaced, vec!["PLC"]);
+        assert_eq!((all.len(), all[0].id.as_str(), all[0].ssh.user.as_str()), (1, "a", "admin"));
+
+        let mut all = mine.clone();
+        let r = import_into(&mut all, &text, "copy", false).unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(r.added.contains(&"PLC (imported)".to_string()));
+        assert_ne!(all[1].id, "a");
+    }
+
+    #[test]
+    fn import_rejects_bad_profiles_and_files() {
+        let mut all = vec![];
+        // Option injection through the host is refused, the rest still imports.
+        let text = export_of(vec![ssh("x", "Evil", "-oProxyCommand=sh"), ssh("y", "Fine", "host.example")]);
+        let r = import_into(&mut all, &text, "skip", false).unwrap();
+        assert_eq!(r.added, vec!["Fine"]);
+        assert_eq!(r.skipped.len(), 1);
+        assert!(import_into(&mut all, "not json", "skip", false).is_err());
+        assert!(import_into(&mut all, "{\"x\":1}", "skip", false).is_err());
+        assert!(import_into(&mut all, &text, "merge-everything", false).is_err());
+        // A plain profiles.json (no format marker) is accepted too.
+        let store = serde_json::to_string(&Store { version: 1, profiles: vec![ssh("q", "Plain", "h.example")] }).unwrap();
+        let r = import_into(&mut all, &store, "skip", true).unwrap();
+        assert_eq!((r.source.as_str(), r.added.len()), ("CrossTerm 2 profiles.json", 1));
+    }
+
+    #[test]
+    fn import_warns_about_missing_key_files() {
+        let mut p = ssh("k", "Keyed", "h.example");
+        p.ssh.identity_file = "/nonexistent/ct-test/id_ed25519".into();
+        let r = import_into(&mut vec![], &export_of(vec![p.clone()]), "skip", true).unwrap();
+        assert_eq!(r.warnings.len(), 1);
+        // A skipped profile is not imported, so it gets no warning.
+        let mut mine = vec![ssh("k", "Keyed", "h.example")];
+        let r = import_into(&mut mine, &export_of(vec![p]), "skip", true).unwrap();
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn key_paths_from_another_device_are_mapped_to_this_one() {
+        let home = std::env::temp_dir().join(format!("ct-key-test-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_work"), "k").unwrap();
+        let mut p = ssh("k", "Keyed", "h.example");
+        p.ssh.identity_file = "/home/someone-else/.ssh/id_work".into();
+        assert!(localise_key(&mut p, Some(&home)).unwrap().contains("using ~/.ssh/id_work"));
+        assert_eq!(p.ssh.identity_file, "~/.ssh/id_work");
+        // Already valid here: untouched, no warning.
+        assert!(localise_key(&mut p, Some(&home)).is_none());
+        p.ssh.identity_file = "/elsewhere/id_missing".into();
+        assert!(localise_key(&mut p, Some(&home)).unwrap().contains("not on this device"));
+        assert_eq!(p.ssh.identity_file, "/elsewhere/id_missing");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn legacy_ssh_profile_converts_without_password() {

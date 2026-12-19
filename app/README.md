@@ -47,6 +47,16 @@ optionally `~/.ssh/config`; known_hosts is kept there too. The local shell is
 Android's `/system/bin/sh` with `ssh` and `ssh-keygen` on its PATH, so
 `ssh-keygen -t ed25519` creates a key in place.
 
+To move your saved connections between this PC and the phone, use the ⇅
+button in the Connections panel: **Export** saves a `crossterm-profiles-*.json`
+(on Android, into Download) or copies it to the clipboard, and **Import** reads
+one back with a preview first. Profiles you already have are kept, replaced or
+added as copies (your choice). No passwords are involved, since CrossTerm never
+stores them. Key files are not copied: put them in `~/.ssh` on the other device.
+A key path from the other device is pointed at `~/.ssh/<same name>` when that
+exists. Back on Android closes a dialog, then returns to Hosts, then puts the
+app in the background with its sessions still running.
+
 Not on Android: serial ports, desktop media players (MPRIS), the local
 Codex/Claude/Copilot CLIs and inline completion through Copilot (API providers
 work), NAS music (needs `smbclient`), and this device's own metrics (Android

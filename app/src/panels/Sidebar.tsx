@@ -125,7 +125,7 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
       <div className="panel-head">
         <span className="panel-title">Connections</span>
         <span className="spacer" />
-        <button className="iconbtn small" title="Import CrossTerm 0.x profiles" onClick={() => setState({ dialog: { kind: 'import' } })}>⇪</button>
+        <button className="iconbtn small" title="Import or export profiles" onClick={() => setState({ dialog: { kind: 'profiles-io' } })}>⇅</button>
         <button className="iconbtn small" title="New connection profile" onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}><IconPlus /></button>
       </div>
       <div className="panel-body">
@@ -139,7 +139,7 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
         {profiles.length === 0 && (
           <div className="empty-line">
             No saved profiles yet. <a onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}>Create one</a> or{' '}
-            <a onClick={() => setState({ dialog: { kind: 'import' } })}>import from CrossTerm 0.x</a>.
+            <a onClick={() => setState({ dialog: { kind: 'profiles-io', tab: 'import' } })}>import profiles</a> (an export from another device, or CrossTerm 0.x).
           </div>
         )}
         {ssh.length > 0 &&

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Profile import / export
+- ⇅ in the Connections panel: export all or chosen profiles to a JSON file
+  (Download on Android) or the clipboard; import from a file, the clipboard
+  or pasted text with a preview. Existing profiles (same id, or same kind,
+  name and address) are kept, replaced (keeping their id) or added as copies.
+  Accepts CrossTerm exports, a CrossTerm 2 profiles.json and CrossTerm 0.x
+  files. Imported profiles are validated like edited ones; key paths from
+  another device map to `~/.ssh/<name>` when that file exists here, else the
+  preview says which keys to copy. profiles.json.bak keeps the previous list.
+
 ### Android
 - APK build (Android 8.0+, arm64 + x86_64) with a compact phone layout: bottom
   tabs, one panel at a time, a terminal key row (Ctrl/Esc/Tab/arrows), sized
@@ -10,6 +20,8 @@
   `scripts/build-android-ssh.sh`; ControlMaster patched to rename instead of
   hard-linking its socket, which Android forbids). Keys, config and
   known_hosts live in the app's private `~/.ssh`.
+- Back button: closes a dialog, then returns to Hosts, then backgrounds the
+  app (sessions keep running) instead of quitting it.
 - Links open through Android intents; the terminal uses xterm's DOM renderer
   and turns off keyboard suggestions on Android.
 
