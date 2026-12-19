@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { THEMES, themeById } from './theme/themes';
+import { allThemes, setCustomThemes, themeById } from './theme/themes';
+import { appClasses, appVars, autoScheme, effectiveTheme } from './theme/appearance';
+import { fromStore } from './theme/custom';
 import { backend, blankProfile } from './backend';
-import { activeSession, getState, openSession, sessionProfile, setState, useStore, type Workspace } from './store';
+import { activeSession, getState, notify, openSession, sessionProfile, setAppearance, setState, useStore, type Workspace } from './store';
 import { CommandsPanel, ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
 import { EditorPanel } from './panels/EditorPanel';
-import { CommandCenter, TerminalHost, TerminalPanel } from './panels/TerminalPanel';
+import { CommandCenter, EnvBadge, TerminalHost, TerminalPanel } from './panels/TerminalPanel';
 import { tabTitle } from './term/manager';
 import { TelemetryPanel } from './panels/TelemetryPanel';
 import { AssistantPanel } from './panels/AssistantPanel';
@@ -12,6 +14,7 @@ import { MediaPanel } from './panels/MediaPanel';
 import { PortStatsPanel, SerialConfigPanel, SerialConsole, useSerialSession } from './panels/SerialPanel';
 import { Dialogs } from './Dialogs';
 import { Splash } from './Splash';
+import { CrtFx } from './ui/CrtFx';
 import { IconBranch, IconCheck, IconGear, IconLayout, IconPalette, IconPlus, IconSerial, IconSpark, IconSplit, IconTerminal } from './ui/icons';
 
 const WORKSPACES: { id: Workspace; label: string }[] = [
@@ -42,10 +45,74 @@ function drag(axis: 'x' | 'y', apply: (delta: number) => void) {
   };
 }
 
+/** Palette button: next theme. With automatic switching on, it becomes a manual override. */
+function nextTheme() {
+  const list = allThemes();
+  const s = getState();
+  const next = list[(list.findIndex((t) => t.id === s.theme) + 1) % list.length].id;
+  setAppearance((a) => (a.auto.mode === 'manual' ? { theme: next } : { override: next }));
+}
+
+const osDarkQuery = () => (typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null);
+
+/** Keeps state.theme on the theme in force (manual, OS light/dark, or schedule) and applies classes and variables. */
+function useAppearance() {
+  const appearance = useStore((s) => s.appearance);
+  const theme = useStore((s) => s.theme);
+  const lastScheme = useRef<string | null>(null);
+  useEffect(() => {
+    const update = () => {
+      const a = getState().appearance;
+      const osDark = osDarkQuery()?.matches ?? true;
+      const scheme = autoScheme(a, new Date(), osDark);
+      // The automatic switch happened: a manual override lasts until then.
+      if (scheme && lastScheme.current && scheme !== lastScheme.current && a.override) {
+        lastScheme.current = scheme;
+        setAppearance({ override: null });
+        return;
+      }
+      lastScheme.current = scheme;
+      const t = effectiveTheme(a, new Date(), osDark);
+      if (t !== getState().theme) setState({ theme: t });
+    };
+    update();
+    const q = osDarkQuery();
+    q?.addEventListener('change', update);
+    const timer = appearance.auto.mode === 'schedule' ? window.setInterval(update, 30_000) : undefined;
+    return () => {
+      q?.removeEventListener('change', update);
+      clearInterval(timer);
+    };
+  }, [appearance]);
+
+  useEffect(() => {
+    const t = themeById(theme);
+    document.body.className = `theme-${t.id} ${appClasses(appearance, t)}`;
+    const vars = appVars(appearance, t);
+    const style = document.body.style;
+    for (let i = style.length - 1; i >= 0; i--) if (style[i].startsWith('--')) style.removeProperty(style[i]);
+    for (const [k, v] of Object.entries(vars)) style.setProperty(k, v);
+  }, [theme, appearance]);
+
+  // Custom themes live in the config dir; localStorage only caches them for start-up.
+  useEffect(() => {
+    backend
+      .customThemesLoad()
+      .then((text) => {
+        const { themes, problems } = fromStore(text);
+        setCustomThemes(themes);
+        localStorage.setItem('ct2.customThemes', text);
+        if (problems.length) notify(`Custom themes: ${problems.join('; ')}`);
+        setState((s) => ({ appearance: { ...s.appearance } }));
+      })
+      .catch(() => {});
+  }, []);
+}
+
 function TitleBar() {
   const workspace = useStore((s) => s.workspace);
   const theme = useStore((s) => s.theme);
-  const crt = useStore((s) => s.crt);
+  const crt = useStore((s) => s.appearance.crt.enabled);
   const session = useStore((s) => activeSession(s));
   const host = useStore((s) => s.info?.hostname);
   const connected = useStore((s) => s.sessions.filter((x) => x.state === 'connected').length);
@@ -67,6 +134,7 @@ function TitleBar() {
           : session
             ? `${tabTitle(session)}${session.kind === 'local' ? ` (${host})` : ''}`
             : 'No active session'}
+        {workspace !== 'command-center' && <EnvBadge s={session} />}
       </div>
       <div className="vsep" />
       <div style={{ display: 'flex', gap: 6 }}>
@@ -74,8 +142,13 @@ function TitleBar() {
         <button className="iconbtn" title="New connection profile (Ctrl+Shift+N)" onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}><IconPlus /></button>
         <button className="iconbtn" title="Command Center 2×2 (Ctrl+2)" onClick={() => setState((s) => ({ workspace: s.workspace === 'command-center' ? 'developer' : 'command-center' }))}><IconSplit /></button>
         <button className="iconbtn" title="Serial Diagnostics (Ctrl+3)" onClick={() => setState({ workspace: 'serial' })}><IconSerial /></button>
-        <button className="iconbtn" title={`CRT scanlines ${crt ? 'on' : 'off'}`} onClick={() => setState((s) => ({ crt: !s.crt }))}><IconLayout /></button>
-        <button className="iconbtn" title={`Theme: ${themeById(theme).name} (click for next; all themes in Settings)`} onClick={() => setState((s) => ({ theme: THEMES[(THEMES.findIndex((t) => t.id === s.theme) + 1) % THEMES.length].id }))}><IconPalette /></button>
+        <button className="iconbtn" title={`CRT effects ${crt ? 'on' : 'off'}`} aria-pressed={crt} onClick={() => setAppearance((a) => ({ crt: { ...a.crt, enabled: !a.crt.enabled } }))}><IconLayout /></button>
+        <button
+          className="iconbtn"
+          title={`Theme: ${themeById(theme).name}. Click for the next theme; right-click for Appearance settings`}
+          onClick={nextTheme}
+          onContextMenu={(e) => { e.preventDefault(); setState({ dialog: { kind: 'appearance' } }); }}
+        ><IconPalette /></button>
         <button className="iconbtn" title="Settings (Ctrl+,)" onClick={() => setState({ dialog: { kind: 'settings' } })}><IconGear /></button>
       </div>
     </header>
@@ -164,8 +237,6 @@ function useShortcuts() {
 }
 
 export function App() {
-  const theme = useStore((s) => s.theme);
-  const crt = useStore((s) => s.crt);
   const workspace = useStore((s) => s.workspace);
   const serial = useSerialSession();
   const [left, setLeft] = useSize('ct2.left', 272);
@@ -173,10 +244,7 @@ export function App() {
   const [termFrac, setTermFrac] = useSize('ct2.term', 0.4);
   const center = useRef<HTMLDivElement>(null);
   useShortcuts();
-
-  useEffect(() => {
-    document.body.className = `theme-${theme}`;
-  }, [theme]);
+  useAppearance();
 
   // Git status refresh (cheap, local only).
   useEffect(() => {
@@ -223,7 +291,7 @@ export function App() {
 
   return (
     <>
-      <div className={`app theme-${theme} ${crt ? 'crt' : ''} ws-${workspace}`}>
+      <div className={`app ws-${workspace}`}>
         <TitleBar />
         <div className="main" style={{ gridTemplateColumns: `${left}px 8px minmax(0,1fr) 8px ${right}px` }}>
           <div className="col" style={{ gap: 8 }}>{leftCol}</div>
@@ -234,6 +302,7 @@ export function App() {
         </div>
         <Notice />
         <StatusBar />
+        <CrtFx />
       </div>
       <TerminalHost />
       <Dialogs />

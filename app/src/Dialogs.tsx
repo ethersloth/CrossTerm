@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend, type AiAccount, type AiAccounts, type CopilotSignIn, type CopilotStatus, type ImportReport, type Profile, type Settings } from './backend';
-import { errText, getState, notify, openSession, setState, useStore, type Theme } from './store';
+import { errText, getState, notify, openSession, setAppearance, setState, useStore } from './store';
 import { chooseProjectFolder, reloadProfiles } from './panels/Sidebar';
-import { THEMES } from './theme/themes';
+import { CATEGORIES, allThemes } from './theme/themes';
+import { AppearanceDialog } from './AppearanceDialog';
 
 const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
-function Modal({ title, children, footer, wide }: { title: string; children: React.ReactNode; footer: React.ReactNode; wide?: boolean }) {
+export function Modal({ title, children, footer, wide, className }: { title: string; children: React.ReactNode; footer: React.ReactNode; wide?: boolean; className?: string }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && setState({ dialog: null });
     window.addEventListener('keydown', k);
@@ -15,7 +16,7 @@ function Modal({ title, children, footer, wide }: { title: string; children: Rea
   }, []);
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && setState({ dialog: null })}>
-      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
+      <div className={`modal ${wide ? 'wide' : ''} ${className ?? ''}`} role="dialog" aria-label={title}>
         <div className="modal-head">
           <span className="panel-title">{title}</span>
           <span className="spacer" />
@@ -28,7 +29,25 @@ function Modal({ title, children, footer, wide }: { title: string; children: Rea
   );
 }
 
-function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+/** Theme picker grouped by collection. `extra` adds options before the themes (e.g. "Same as app"). */
+export function ThemeSelect({ value, onChange, extra, id }: { value: string; onChange: (id: string) => void; extra?: { value: string; label: string }[]; id?: string }) {
+  const themes = allThemes();
+  return (
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+      {extra?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      {CATEGORIES.map((c) => {
+        const list = themes.filter((t) => t.category === c.id);
+        return list.length ? (
+          <optgroup key={c.id} label={c.name}>
+            {list.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </optgroup>
+        ) : null;
+      })}
+    </select>
+  );
+}
+
+export function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
     <label className="field">
       <span className="fl">{label}</span>
@@ -171,6 +190,16 @@ function ProfileDialog({ initial }: { initial: Profile }) {
         <Field label="Colour"><input type="color" value={p.color || '#6ff2ea'} onChange={(e) => set({ color: e.target.value })} /></Field>
       </div>
 
+      <div className="subhead">Appearance <span className="muted">· optional, for this connection only</span></div>
+      <div className="form-grid">
+        <Field label="Theme" hint="Colours this connection's terminal, tab and remote files. The rest of the app keeps its theme.">
+          <ThemeSelect value={p.appearance?.theme ?? ''} extra={[{ value: '', label: 'Same as the app' }]} onChange={(id) => set({ appearance: { ...(p.appearance ?? { theme: '', label: '' }), theme: id } })} />
+        </Field>
+        <Field label="Label" hint="Shown on tabs and in the list, e.g. PROD, LAB, DEV. Uses the colour above as a marker.">
+          <input value={p.appearance?.label ?? ''} maxLength={24} placeholder="none" onChange={(e) => set({ appearance: { ...(p.appearance ?? { theme: '', label: '' }), label: e.target.value.replace(/[\u0000-\u001f]/g, '') } })} />
+        </Field>
+      </div>
+
       {p.notes && <div className="field-note">{p.notes}</div>}
 
       <div className="subhead">
@@ -194,7 +223,8 @@ function ProfileDialog({ initial }: { initial: Profile }) {
 function SettingsDialog() {
   const current = useStore((s) => s.settings);
   const theme = useStore((s) => s.theme);
-  const crt = useStore((s) => s.crt);
+  const crt = useStore((s) => s.appearance.crt.enabled);
+  const auto = useStore((s) => s.appearance.auto.mode);
   const info = useStore((s) => s.info);
   const [st, setSt] = useState<Settings | null>(current);
   const [key, setKey] = useState('');
@@ -249,12 +279,14 @@ function SettingsDialog() {
     >
       <div className="subhead">Appearance</div>
       <div className="form-grid">
-        <Field label="Theme">
-          <select value={theme} onChange={(e) => setState({ theme: e.target.value as Theme })}>
-            {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
+        <Field label="Theme" hint={auto !== 'manual' ? 'Automatic switching is on: this choice lasts until the next switch.' : undefined}>
+          <ThemeSelect value={theme} onChange={(id) => setAppearance(auto === 'manual' ? { theme: id } : { override: id })} />
         </Field>
-        <Field label="CRT scanlines"><input type="checkbox" checked={crt} onChange={(e) => setState({ crt: e.target.checked })} /></Field>
+        <Field label="CRT effects"><input type="checkbox" checked={crt} onChange={(e) => setAppearance((a) => ({ crt: { ...a.crt, enabled: e.target.checked } }))} /></Field>
+        <div className="field-note">
+          <button className="btn" onClick={() => setState({ dialog: { kind: 'appearance' } })}>Appearance…</button>{' '}
+          Theme browser and preview, CRT effects, fonts and density, automatic light/dark switching, custom themes.
+        </div>
       </div>
 
       <div className="subhead">Workspace</div>
@@ -656,5 +688,6 @@ export function Dialogs() {
   if (d.kind === 'profile') return <ProfileDialog key={d.profile.id || 'new'} initial={d.profile} />;
   if (d.kind === 'settings') return <SettingsDialog />;
   if (d.kind === 'ai') return <AiDialog />;
+  if (d.kind === 'appearance') return <AppearanceDialog section={d.section} />;
   return <ImportDialog />;
 }

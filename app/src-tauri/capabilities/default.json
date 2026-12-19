@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Main window: core events and native open/save dialogs; app commands are the CrossTerm backend.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
 }

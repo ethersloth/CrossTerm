@@ -41,8 +41,11 @@ function Visualizer({ playing }: { playing: boolean }) {
     const g = c.getContext('2d')!;
     const data = new Uint8Array(a.frequencyBinCount);
     let raf = 0;
-    const accent = getComputedStyle(c).getPropertyValue('color') || '#6ff2ea';
+    let frame = 0;
+    let accent = '';
     const draw = () => {
+      // Re-read the theme colour now and then so a theme switch recolours it.
+      if (frame++ % 30 === 0) accent = getComputedStyle(c).getPropertyValue('color') || accent;
       a.getByteFrequencyData(data);
       const bars = 24;
       const w = c.width / bars;

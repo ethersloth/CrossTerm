@@ -6,10 +6,124 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { themeById } from '../theme/themes';
+import { withAlpha } from '../theme/colour';
+import { crtLevels, fontStack } from '../theme/appearance';
 import { backend } from '../backend';
-import { errText, getState, notify, sessionProfile, setState, updateSession, type Session, type Theme } from '../store';
+import { errText, getState, notify, sessionProfile, sessionTheme, setState, updateSession, type Session, type Theme } from '../store';
 
 export const xtermTheme = (id: Theme) => themeById(id).term;
+
+/** xterm options for a session from the appearance preferences and its connection. */
+function termOptions(sid: string) {
+  const st = getState();
+  const s = st.sessions.find((x) => x.sid === sid) ?? null;
+  const t = st.appearance.type;
+  const base = themeById(sessionTheme(st, s)).term;
+  // Glow (a drop-shadow on the canvas) and background opacity need the glyphs
+  // on a transparent canvas; the .term-host behind it paints the colour.
+  const glow = st.appearance.crt.enabled && crtLevels(st.appearance, themeById(st.theme)).glow > 0;
+  const transparent = glow || t.termOpacity < 1;
+  const theme = transparent ? { ...base, background: withAlpha(base.background, 0) } : base;
+  return {
+    // Only when needed: glyphs drawn for a transparent canvas lose contrast on light backgrounds.
+    allowTransparency: transparent,
+    fontFamily: fontStack(t.termFont),
+    fontSize: t.termSize,
+    lineHeight: t.lineHeight,
+    letterSpacing: t.letterSpacing,
+    cursorStyle: t.cursorStyle,
+    cursorBlink: t.cursorBlink,
+    theme,
+  };
+}
+
+/** Re-applies theme, font and cursor settings to every terminal, in place. */
+export function applyTerminalAppearance() {
+  for (const l of live.values()) {
+    const o = termOptions(l.sid);
+    const key = JSON.stringify(o);
+    if (key === l.applied) continue;
+    const metricsKey = (k: string) => {
+      const x = JSON.parse(k);
+      return [x.fontFamily, x.fontSize, x.lineHeight, x.letterSpacing].join('|');
+    };
+    const metrics = !l.applied || metricsKey(l.applied) !== metricsKey(key);
+    l.applied = key;
+    Object.assign(l.term.options, o);
+    // xterm's WebGL renderer keeps the old colours until something redraws.
+    const term = l.term;
+    requestAnimationFrame(() => {
+      term.clearTextureAtlas();
+      term.refresh(0, term.rows - 1);
+    });
+    if (metrics) {
+      try {
+        l.fit.fit();
+      } catch {
+        /* hidden */
+      }
+    }
+  }
+}
+
+let persistenceOn = false;
+/** Phosphor persistence: fading copies of the terminal canvas after each redraw. Off by default. */
+export function setPersistence(on: boolean) {
+  if (on === persistenceOn) return;
+  persistenceOn = on;
+  for (const l of live.values()) {
+    l.ghost?.();
+    l.ghost = on ? attachGhost(l) : undefined;
+  }
+}
+
+function attachGhost(l: Live): (() => void) | undefined {
+  const screen = l.el.querySelector<HTMLElement>('.xterm-screen');
+  if (!screen) return undefined;
+  const ghost = document.createElement('canvas');
+  ghost.className = 'crt-ghost';
+  ghost.setAttribute('aria-hidden', 'true');
+  const g = ghost.getContext('2d');
+  if (!g) return undefined;
+  screen.appendChild(ghost);
+  // The text canvas: the largest one that isn't ours.
+  const source = () =>
+    [...screen.querySelectorAll('canvas')].filter((c) => c !== ghost).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  let frames = 0;
+  let raf = 0;
+  const fade = (k: number) => {
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = `rgba(0,0,0,${k})`;
+    g.fillRect(0, 0, ghost.width, ghost.height);
+    g.globalCompositeOperation = 'source-over';
+  };
+  const step = () => {
+    raf = 0;
+    fade(0.16);
+    if (--frames > 0) raf = requestAnimationFrame(step);
+    else g.clearRect(0, 0, ghost.width, ghost.height);
+  };
+  // onRender fires right after xterm draws, while the WebGL buffer still holds the frame.
+  const sub = l.term.onRender(() => {
+    const src = source();
+    if (!src || !src.width) return;
+    if (ghost.width !== src.width || ghost.height !== src.height) {
+      ghost.width = src.width;
+      ghost.height = src.height;
+    }
+    fade(0.3);
+    g.globalAlpha = 0.5;
+    g.drawImage(src, 0, 0);
+    g.globalAlpha = 1;
+    frames = 30;
+    if (!raf) raf = requestAnimationFrame(step);
+  });
+  return () => {
+    sub.dispose();
+    cancelAnimationFrame(raf);
+    ghost.remove();
+  };
+}
 
 export interface MonitorEntry {
   t: number;
@@ -27,6 +141,10 @@ interface Live {
   stats: { rx: number; tx: number };
   rxPending: number[];
   rxTimer?: number;
+  sid: string;
+  /** Last options applied, to skip no-op updates (a font change rebuilds the glyph atlas). */
+  applied?: string;
+  ghost?: () => void;
 }
 
 const live = new Map<string, Live>();
@@ -122,14 +240,10 @@ export function ensureTerminal(s: Session) {
   // Park off-screen until a view mounts it (xterm needs a DOM parent to open).
   const park = document.getElementById('term-park')!;
   park.appendChild(el);
+  const opts = termOptions(s.sid);
   const term = new Terminal({
-    fontFamily: "'IBM Plex Mono', monospace",
-    fontSize: 14,
-    lineHeight: 1.15,
-    cursorBlink: true,
-    cursorStyle: 'block',
+    ...opts,
     scrollback: 10000,
-    theme: xtermTheme(getState().theme),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -139,8 +253,9 @@ export function ensureTerminal(s: Session) {
   } catch {
     /* canvas fallback */
   }
-  const l: Live = { term, fit, el, dispose: () => {}, monitor: [], stats: { rx: 0, tx: 0 }, rxPending: [] };
+  const l: Live = { term, fit, el, sid: s.sid, applied: JSON.stringify(opts), dispose: () => {}, monitor: [], stats: { rx: 0, tx: 0 }, rxPending: [] };
   live.set(s.sid, l);
+  if (persistenceOn) l.ghost = attachGhost(l);
 
   const offData = backend.onData(s.sid, (d) => term.write(d));
   const offBin = backend.onBinary(s.sid, (b64) => {
@@ -174,6 +289,7 @@ export function ensureTerminal(s: Session) {
   });
   const resize = term.onResize(({ cols, rows }) => backend.resize(s.sid, cols, rows).catch(() => {}));
   l.dispose = () => {
+    l.ghost?.();
     offData(); offBin(); offExit(); offXfer(); input.dispose(); resize.dispose(); term.dispose(); el.remove();
     clearTimeout(l.rxTimer);
   };
@@ -225,9 +341,6 @@ export function focusTerminal(sid: string) {
   live.get(sid)?.term.focus();
 }
 
-export function setTerminalTheme(theme: Theme) {
-  for (const l of live.values()) l.term.options.theme = xtermTheme(theme);
-}
 
 export function closeSession(sid: string) {
   backend.close(sid).catch(() => {});

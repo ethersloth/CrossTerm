@@ -1,7 +1,9 @@
 // Minimal app store (useSyncExternalStore). Every session carries a stable id
 // and an explicit target; nothing routes "to whatever tab is active" implicitly.
 import { useSyncExternalStore } from 'react';
-import { isThemeId, type ThemeId } from './theme/themes';
+import { isThemeId, setCustomThemes, type ThemeId } from './theme/themes';
+import { loadAppearance, type Appearance } from './theme/appearance';
+import { fromStore } from './theme/custom';
 import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, Settings, XferEvent } from './backend';
 
 export type Theme = ThemeId;
@@ -38,12 +40,14 @@ export type Dialog =
   | { kind: 'settings' }
   | { kind: 'import' }
   | { kind: 'ai' }
+  | { kind: 'appearance'; section?: string }
   | null;
 
 export interface State {
+  /** The app theme in effect (manual choice, or what automatic switching picked). */
   theme: Theme;
+  appearance: Appearance;
   workspace: Workspace;
-  crt: boolean;
   info: InitInfo | null;
   git: GitInfo | null;
   inventory: ConnectionInventory | null;
@@ -65,18 +69,23 @@ export interface State {
   notice: { kind: 'error' | 'info'; text: string } | null;
 }
 
-const saved = (() => {
+const readJson = (key: string) => {
   try {
-    return JSON.parse(localStorage.getItem('ct2.prefs') || '{}');
+    return JSON.parse(localStorage.getItem(key) || 'null');
   } catch {
-    return {};
+    return null;
   }
-})();
+};
+const saved = readJson('ct2.prefs') ?? {};
+// Custom themes are stored in the config dir; this cached copy only avoids a
+// flash of the fallback theme at start-up.
+setCustomThemes(fromStore(localStorage.getItem('ct2.customThemes') || '').themes);
+const savedAppearance = loadAppearance(readJson('ct2.appearance'), saved.theme, saved.crt);
 
 let state: State = {
-  theme: isThemeId(saved.theme) ? saved.theme : 'vapor',
+  theme: savedAppearance.theme,
+  appearance: savedAppearance,
   workspace: ['developer', 'command-center', 'serial'].includes(saved.workspace) ? saved.workspace : 'developer',
-  crt: saved.crt ?? false,
   info: null,
   git: null,
   inventory: null,
@@ -99,15 +108,33 @@ let state: State = {
 };
 
 const subs = new Set<() => void>();
-const PERSIST: (keyof State)[] = ['theme', 'workspace', 'crt', 'provider', 'rightTab'];
+const PERSIST: (keyof State)[] = ['workspace', 'provider', 'rightTab'];
+/** While the Appearance dialog previews changes, nothing is saved until Save. */
+let previewing = false;
+export function setPreviewing(on: boolean) {
+  previewing = on;
+}
+
+function persist(appearance: boolean) {
+  // `theme` and `crt` stay in ct2.prefs so an older build still finds them.
+  const a = state.appearance;
+  localStorage.setItem('ct2.prefs', JSON.stringify({ ...Object.fromEntries(PERSIST.map((k) => [k, state[k]])), theme: a.theme, crt: a.crt.enabled }));
+  if (appearance) localStorage.setItem('ct2.appearance', JSON.stringify(a));
+}
 
 export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const p = typeof patch === 'function' ? patch(state) : patch;
   state = { ...state, ...p };
-  if (PERSIST.some((k) => k in p)) {
-    localStorage.setItem('ct2.prefs', JSON.stringify(Object.fromEntries(PERSIST.map((k) => [k, state[k]]))));
-  }
+  if (PERSIST.some((k) => k in p) || ('appearance' in p && !previewing)) persist('appearance' in p);
   subs.forEach((f) => f());
+}
+
+/** Saves the current appearance now (the Appearance dialog's Save). */
+export const saveAppearance = () => persist(true);
+
+/** Updates appearance preferences: a partial patch, or a function of the current value. */
+export function setAppearance(patch: Partial<Appearance> | ((a: Appearance) => Partial<Appearance>)) {
+  setState((s) => ({ appearance: { ...s.appearance, ...(typeof patch === 'function' ? patch(s.appearance) : patch) } }));
 }
 
 export function getState() {
@@ -179,6 +206,20 @@ export function activeSession(s: State = state) {
 
 export function sessionProfile(s: State, sess: Session | null) {
   return sess?.profileId ? s.profiles.find((p) => p.id === sess.profileId) ?? null : null;
+}
+
+/** Theme for a session's terminal: the connection's own, else the terminal scheme, else the app theme. */
+export function sessionTheme(s: State, sess: Session | null): string {
+  const own = sessionProfile(s, sess)?.appearance?.theme;
+  if (own && isThemeId(own)) return own;
+  const t = s.appearance.termTheme;
+  return t && isThemeId(t) ? t : s.theme;
+}
+
+/** The connection label (e.g. PROD) and colour of a session, if its profile has them. */
+export function sessionBadge(s: State, sess: Session | null) {
+  const p = sessionProfile(s, sess);
+  return p?.appearance?.label ? { label: p.appearance.label, color: p.color } : null;
 }
 
 let noticeTimer: number | undefined;

@@ -5,15 +5,33 @@ import 'monaco-editor/basic-languages/monaco.contribution';
 import 'monaco-editor/features/register.all';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { backend, blankProfile } from '../backend';
-import { errText, getState, notify, openSession, setState, useStore, type OpenFile } from '../store';
+import { errText, getState, notify, openSession, sessionProfile, setState, useStore, type OpenFile } from '../store';
 import { chooseProjectFolder } from './Sidebar';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
-import { THEMES, monacoTheme } from '../theme/themes';
+import { allThemes, isThemeId, monacoTheme, onThemesChanged } from '../theme/themes';
+import { fontStack } from '../theme/appearance';
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
-for (const t of THEMES) monaco.editor.defineTheme(`ct-${t.id}`, monacoTheme(t));
+const defineThemes = () => allThemes().forEach((t) => monaco.editor.defineTheme(`ct-${t.id}`, monacoTheme(t)));
+defineThemes();
+// Custom themes load and change at run time; redefining re-applies the current one.
+onThemesChanged(() => {
+  defineThemes();
+  if (editor) monaco.editor.setTheme(`ct-${editorThemeId(getState())}`);
+});
+
+/** The editor follows the app theme, or the connection's own theme for its remote files. */
+function editorThemeId(s: ReturnType<typeof getState>) {
+  const f = s.files.find((x) => x.key === s.activeFile);
+  if (f?.remote) {
+    const sess = s.sessions.find((x) => x.remote === f.remote!.target) ?? null;
+    const own = sessionProfile(s, sess)?.appearance?.theme;
+    if (own && isThemeId(own)) return own;
+  }
+  return s.theme;
+}
 
 const models = new Map<string, monaco.editor.ITextModel>();
 let editor: monaco.editor.IStandaloneCodeEditor | null = null;
@@ -279,7 +297,10 @@ function Launcher() {
 export function EditorPanel() {
   const files = useStore((s) => s.files);
   const activeFile = useStore((s) => s.activeFile);
-  const theme = useStore((s) => s.theme);
+  const theme = useStore(editorThemeId);
+  const appTheme = useStore((s) => s.theme);
+  const font = useStore((s) => s.appearance.type.editorFont);
+  const size = useStore((s) => s.appearance.type.editorSize);
   const host = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
 
@@ -287,10 +308,10 @@ export function EditorPanel() {
     if (!host.current) return;
     editor = monaco.editor.create(host.current, {
       model: null,
-      theme: `ct-${getState().theme}`,
-      fontFamily: "'IBM Plex Mono', monospace",
-      fontSize: 14,
-      lineHeight: 22,
+      theme: `ct-${editorThemeId(getState())}`,
+      fontFamily: fontStack(getState().appearance.type.editorFont),
+      fontSize: getState().appearance.type.editorSize,
+      lineHeight: Math.round(getState().appearance.type.editorSize * 1.57),
       minimap: { enabled: false },
       automaticLayout: true,
       scrollBeyondLastLine: false,
@@ -319,9 +340,13 @@ export function EditorPanel() {
   }, [activeFile, ready, active?.readOnly]);
 
   useEffect(() => monaco.editor.setTheme(`ct-${theme}`), [theme]);
+  useEffect(() => {
+    editor?.updateOptions({ fontFamily: fontStack(font), fontSize: size, lineHeight: Math.round(size * 1.57) });
+    monaco.editor.remeasureFonts();
+  }, [font, size]);
 
   return (
-    <div className="panel" style={{ flex: 1 }}>
+    <div className={`panel ${theme !== appTheme ? `theme-${theme}` : ''}`} style={{ flex: 1 }}>
       {files.length > 0 && (
         <div className="tabs">
           {files.map((f) => (

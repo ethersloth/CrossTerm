@@ -255,8 +255,8 @@ export function PortStatsPanel() {
         <div className="panel-body">
           <svg className="spark tall" viewBox="0 0 100 34" preserveAspectRatio="none">
             {[8.5, 17, 25.5].map((y) => <line key={y} x1="0" x2="100" y1={y} y2={y} stroke="var(--line)" strokeWidth="0.4" />)}
-            <polyline points={line(hist.rx)} fill="none" stroke="var(--accent)" strokeWidth="0.8" />
-            <polyline points={line(hist.tx)} fill="none" stroke="var(--accent-2)" strokeWidth="0.8" />
+            <polyline points={line(hist.rx)} fill="none" stroke="var(--chart-rx)" strokeWidth="0.8" />
+            <polyline points={line(hist.tx)} fill="none" stroke="var(--chart-tx)" strokeWidth="0.8" />
           </svg>
           <div className="kv">
             <span className="k">RX bytes</span><span className="v">{st.rx.toLocaleString()}</span><span className="r">{rateFmt(hist.last.rx)}</span>

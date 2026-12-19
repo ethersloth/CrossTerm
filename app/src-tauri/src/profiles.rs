@@ -79,6 +79,18 @@ pub struct Profile {
     pub log_enabled: bool,
     /// Imported metadata that has no CrossTerm 2 equivalent yet.
     pub notes: String,
+    pub appearance: ProfileAppearance,
+}
+
+/// Optional per-connection look: a theme for this connection's terminal,
+/// editor and tab, and a text label (e.g. PROD) so identification never
+/// relies on colour alone.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProfileAppearance {
+    /// Theme id; empty = follow the app.
+    pub theme: String,
+    pub label: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -137,6 +149,10 @@ pub fn validate(p: &Profile) -> Res<()> {
         return Err("name is required".into());
     }
     plain(&p.folder, "folder", 200)?;
+    plain(&p.appearance.label, "label", 24)?;
+    if p.appearance.theme.len() > 64 || !p.appearance.theme.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err("appearance theme id is invalid".into());
+    }
     if p.notes.len() > 2000 || p.notes.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err("notes are too long or contain control characters".into());
     }

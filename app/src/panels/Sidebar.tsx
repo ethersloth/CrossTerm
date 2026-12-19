@@ -41,7 +41,10 @@ function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
     >
       {p.kind === 'serial' ? <IconSerial /> : p.kind === 'local' ? <IconMonitor /> : <span className={`dot ${live ? '' : 'off'}`} />}
       <span className="label">{p.name}</span>
-      {p.color && <span className="swatch" style={{ background: p.color }} />}
+      {p.appearance?.label && (
+        <span className="env-badge" style={p.color ? ({ '--badge': p.color } as React.CSSProperties) : undefined} title="Connection label">{p.appearance.label}</span>
+      )}
+      {p.color && !p.appearance?.label && <span className="swatch" style={{ background: p.color }} />}
       <span className="row-actions">
         <button className="iconbtn tiny" title="Connect" onClick={(e) => { e.stopPropagation(); connect('profile', p.id); }}><IconPlay /></button>
         <button className="iconbtn tiny" title="Edit profile" onClick={(e) => { e.stopPropagation(); setState({ dialog: { kind: 'profile', profile: structuredClone(p) } }); }}><IconGear /></button>

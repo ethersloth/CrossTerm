@@ -56,6 +56,8 @@ export interface Profile {
   savedCommands: SavedCommand[];
   logEnabled: boolean;
   notes: string;
+  /** Per-connection look: theme id ('' = follow the app) and a short label such as PROD. */
+  appearance: { theme: string; label: string };
 }
 
 export function blankProfile(kind: ProfileKind = 'ssh'): Profile {
@@ -72,6 +74,7 @@ export function blankProfile(kind: ProfileKind = 'ssh'): Profile {
     savedCommands: [],
     logEnabled: false,
     notes: '',
+    appearance: { theme: '', label: '' },
   };
 }
 
@@ -289,6 +292,10 @@ export const backend = {
   copilotComplete: (req: CopilotCompleteReq) => invoke<{ items?: CopilotItem[] }>('ct_copilot_complete', { req }),
   copilotAccepted: (command: unknown) => invoke<void>('ct_copilot_accepted', { command }),
   copilotClosed: (uri: string) => invoke<void>('ct_copilot_closed', { uri }),
+  customThemesLoad: () => invoke<string>('ct_custom_themes_load'),
+  customThemesSave: (json: string) => invoke<void>('ct_custom_themes_save', { json }),
+  themeFileRead: (path: string) => invoke<string>('ct_theme_file_read', { path }),
+  themeFileWrite: (path: string, json: string) => invoke<void>('ct_theme_file_write', { path, json }),
   onCopilotStatus: (f: (s: CopilotStatus) => void) => listen<CopilotStatus>('copilot-status', (e) => f(e.payload)),
   aiModels: () => invoke<string[]>('ct_ai_models'),
   aiTest: () => invoke<string>('ct_ai_test'),

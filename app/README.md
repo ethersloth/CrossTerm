@@ -56,9 +56,26 @@ network request and child process lives in `src-tauri/src/`:
   (`npm install -g …`) or sign-in in a visible terminal tab. Pay-per-use: pick
   OpenAI, OpenRouter, local Ollama or another OpenAI-compatible service, paste
   the key, choose models from the service's own list, then Save & test.
-- **Themes**: Vaporwave, Phosphor, Amber CRT, Midnight, Ember, Slate (low glow)
-  and Daylight (light). The palette button cycles them; Settings lists all.
-  Each theme in `src/theme/themes.ts` sets the UI, terminal and editor colours.
+- **Appearance** (right-click the palette button, or Settings → Appearance…):
+  26 built-in themes in four groups (the 7 originals, Retro-Futuristic,
+  Sci-Fi & Cyberpunk, Professional) with search, thumbnails and a live
+  preview; Cancel puts everything back. Switching never restarts the app or
+  touches open sessions.
+  - CRT effects, off by default and independent of the theme: scanlines, glow,
+    curvature, vignette, noise, flicker (off by default), phosphor persistence,
+    terminal-only or whole-app scope, and a reduced-motion switch.
+  - Fonts and layout: terminal and editor fonts and sizes, line height, letter
+    spacing, cursor style and blink, accent colour, terminal opacity, a separate
+    terminal colour scheme, compact / standard / cinematic density.
+  - Automatic switching: follow the OS, or a light/dark schedule; picking a
+    theme by hand overrides it until the next switch.
+  - Custom themes: start from any theme, edit every colour (UI, ANSI 16, syntax,
+    editor, CRT defaults), duplicate, rename, import and export `.json`. Files
+    are versioned and validated; anything invalid falls back to the base theme.
+    Saved in `themes.json` in the config folder. Built-ins are read-only.
+  - Per connection: a profile can carry its own theme and a short label
+    (PROD, LAB…) shown on its tab, in the list and in the title bar.
+  See `docs/APPEARANCE.md` for the format and `THIRD_PARTY_THEMES.md` for credits.
 - **AI assistant**: Codex (`exec --sandbox read-only`), Claude Code (Read/Grep/Glob
   tools only), Copilot CLI (shell and write tools denied), or an
   OpenAI-compatible endpoint (http only for local/private hosts). The context box

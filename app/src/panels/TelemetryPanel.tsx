@@ -167,7 +167,7 @@ export function TelemetryPanel() {
                 <span className="v">{snap.cpu ? `${snap.cpu.total.toFixed(0)}%` : '—'}</span>
               </div>
               <Segs pct={snap.cpu?.total ?? 0} />
-              <Spark values={hist.current.cpu} max={Math.max(10, ...hist.current.cpu)} color="var(--good)" />
+              <Spark values={hist.current.cpu} max={Math.max(10, ...hist.current.cpu)} color="var(--chart-cpu)" />
             </div>
 
             <div className="metric">
@@ -193,7 +193,7 @@ export function TelemetryPanel() {
                 <span className="k">Net (rx / tx)</span>
                 <span className="v">{rate(net.rx)} / {rate(net.tx)}</span>
               </div>
-              <Spark values={hist.current.rx.map((v, i) => v + (hist.current.tx[i] ?? 0))} color="var(--accent)" />
+              <Spark values={hist.current.rx.map((v, i) => v + (hist.current.tx[i] ?? 0))} color="var(--chart-net)" />
               <div className="net-rows">
                 {ifaces.slice(0, 4).map((n) => (
                   <FragmentRow key={n.name} name={n.name} addr={n.addrs[0]?.split('/')[0] ?? '—'} up={n.state === 'up'} />

@@ -3,6 +3,7 @@
 //! state and helpers; features live in the submodules.
 
 mod ai;
+mod appearance;
 mod copilot;
 mod files;
 mod media;
@@ -253,6 +254,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             files::ct_init,
+            appearance::ct_custom_themes_load,
+            appearance::ct_custom_themes_save,
+            appearance::ct_theme_file_read,
+            appearance::ct_theme_file_write,
             files::ct_read_dir,
             files::ct_read_file,
             files::ct_write_file,

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend } from '../backend';
-import { errText, getState, notify, openSession, setState, updateSession, useStore, type Session } from '../store';
-import { closeSession, ensureTerminal, focusTerminal, mountTerminal, reconnect, setTerminalTheme, tabTitle } from '../term/manager';
+import { errText, getState, notify, openSession, sessionBadge, sessionTheme, setState, updateSession, useStore, type Session } from '../store';
+import { applyTerminalAppearance, closeSession, ensureTerminal, focusTerminal, mountTerminal, reconnect, setPersistence, tabTitle } from '../term/manager';
+import { CrtFx } from '../ui/CrtFx';
+import { themeById } from '../theme/themes';
+import { crtVars } from '../theme/appearance';
 import { IconMonitor, IconPlus, IconSerial, IconSplit, IconTerminal, IconTrash } from '../ui/icons';
 
 export function KindIcon({ kind }: { kind: Session['kind'] }) {
@@ -16,20 +19,55 @@ export function dotClass(s: Session | undefined | null) {
   return s.state === 'connected' ? '' : s.state === 'error' ? 'bad' : s.state === 'connecting' ? 'warn' : 'off';
 }
 
-/** Starts terminals for new sessions and keeps their colours in sync. */
+/** Starts terminals for new sessions and keeps their colours, fonts and effects in sync. */
 export function TerminalHost() {
   const sessions = useStore((s) => s.sessions);
   const theme = useStore((s) => s.theme);
+  const appearance = useStore((s) => s.appearance);
+  const profiles = useStore((s) => s.profiles);
   useEffect(() => {
     sessions.forEach(ensureTerminal);
   }, [sessions]);
-  useEffect(() => setTerminalTheme(theme), [theme]);
+  useEffect(() => applyTerminalAppearance(), [theme, appearance, profiles, sessions]);
+  const c = appearance.crt;
+  useEffect(() => setPersistence(c.enabled && c.persistence && !c.reduceMotion), [c.enabled, c.persistence, c.reduceMotion]);
   return <div id="term-park" aria-hidden="true" />;
+}
+
+/** A connection's text label (e.g. PROD) with its colour as a marker, so it never relies on colour alone. */
+export function EnvBadge({ s }: { s: Session | null | undefined }) {
+  // Select primitives: a fresh object per read would make useSyncExternalStore loop.
+  const label = useStore((st) => (s ? sessionBadge(st, s)?.label ?? '' : ''));
+  const color = useStore((st) => (s ? sessionBadge(st, s)?.color ?? '' : ''));
+  if (!label) return null;
+  const b = { label, color };
+  return (
+    <span className="env-badge" style={b.color ? ({ '--badge': b.color } as React.CSSProperties) : undefined} title={`Connection label: ${b.label}`}>
+      {b.label}
+    </span>
+  );
+}
+
+/** Theme class for a session that has its own look (empty when it follows the app). */
+export function useSessionThemeClass(s: Session | null | undefined) {
+  return useStore((st) => {
+    if (!s) return '';
+    const t = sessionTheme(st, s);
+    return t === st.theme ? '' : `theme-${t}`;
+  });
 }
 
 export function TermView({ sid, focus }: { sid: string; focus?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const exists = useStore((s) => s.sessions.some((x) => x.sid === sid));
+  const session = useStore((s) => s.sessions.find((x) => x.sid === sid));
+  const themeClass = useSessionThemeClass(session);
+  // A connection with its own theme also gets that theme's default CRT levels.
+  const fx = useStore((st) => {
+    if (!themeClass || !st.appearance.crt.follow) return '';
+    const t = themeById(sessionTheme(st, session ?? null));
+    return JSON.stringify(crtVars(t.crt, t.ui['--accent']));
+  });
   useEffect(() => {
     if (!host.current || !exists) return;
     // ensureTerminal runs in TerminalHost's effect; wait a frame for it.
@@ -43,7 +81,11 @@ export function TermView({ sid, focus }: { sid: string; focus?: boolean }) {
       undo();
     };
   }, [sid, exists, focus]);
-  return <div className="term-host" ref={host} onMouseDown={() => setState({ activeSid: sid })} />;
+  return (
+    <div className={`term-host ${themeClass}`} style={fx ? (JSON.parse(fx) as React.CSSProperties) : undefined} ref={host} onMouseDown={() => setState({ activeSid: sid })}>
+      <CrtFx />
+    </div>
+  );
 }
 
 function XferBar({ s }: { s: Session }) {
@@ -97,19 +139,25 @@ function SessionStateBar({ s }: { s: Session }) {
   );
 }
 
+function SessionTab({ s, active }: { s: Session; active: boolean }) {
+  const themeClass = useSessionThemeClass(s);
+  return (
+    <div className={`tab ${active ? 'active' : ''} ${themeClass}`} onClick={() => setState({ activeSid: s.sid })} title={s.error ?? tabTitle(s)}>
+      <span className={`dot ${dotClass(s)}`} />
+      <span>{tabTitle(s)}</span>
+      <EnvBadge s={s} />
+      {s.logging && <span className="chip" title={`Logging to ${s.logging}`}>LOG</span>}
+      <span className="close" title="Close session" onClick={(e) => { e.stopPropagation(); closeSession(s.sid); }}>✕</span>
+    </div>
+  );
+}
+
 export function SessionTabs({ extra }: { extra?: React.ReactNode }) {
   const sessions = useStore((s) => s.sessions);
   const activeSid = useStore((s) => s.activeSid);
   return (
     <div className="tabs">
-      {sessions.map((s) => (
-        <div key={s.sid} className={`tab ${s.sid === activeSid ? 'active' : ''}`} onClick={() => setState({ activeSid: s.sid })} title={s.error ?? tabTitle(s)}>
-          <span className={`dot ${dotClass(s)}`} />
-          <span>{tabTitle(s)}</span>
-          {s.logging && <span className="chip" title={`Logging to ${s.logging}`}>LOG</span>}
-          <span className="close" title="Close session" onClick={(e) => { e.stopPropagation(); closeSession(s.sid); }}>✕</span>
-        </div>
-      ))}
+      {sessions.map((s) => <SessionTab key={s.sid} s={s} active={s.sid === activeSid} />)}
       {sessions.length === 0 && <div className="tab active"><KindIcon kind="local" /> Terminal</div>}
       <div className="tab-actions">
         {extra}
@@ -206,6 +254,7 @@ export function CommandCenter() {
                 <span className={`dot ${dotClass(s)}`} />
                 {s ? <KindIcon kind={s.kind} /> : null}
                 <span className="cc-title">{s ? tabTitle(s) : `Cell ${i + 1}`}</span>
+                <EnvBadge s={s} />
                 <span className="spacer" />
                 <CellPicker index={i} />
                 {s && (
