@@ -235,6 +235,8 @@ function b64bytes(b64: string) {
   return out;
 }
 
+export const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
 export function ensureTerminal(s: Session) {
   if (live.has(s.sid)) return;
   const el = document.createElement('div');
@@ -250,10 +252,22 @@ export function ensureTerminal(s: Session) {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
-  try {
-    term.loadAddon(new WebglAddon());
-  } catch {
-    /* canvas fallback */
+  if (IS_ANDROID) {
+    // Keyboard suggestions and autocorrect make Android keyboards resend
+    // words; the terminal wants plain keys.
+    const ta = el.querySelector('textarea');
+    ta?.setAttribute('autocomplete', 'off');
+    ta?.setAttribute('autocorrect', 'off');
+    ta?.setAttribute('autocapitalize', 'off');
+    ta?.setAttribute('spellcheck', 'false');
+    ta?.setAttribute('inputmode', 'text');
+  } else {
+    // WebGL glyph atlases break on some mobile GPUs; desktops get the faster renderer.
+    try {
+      term.loadAddon(new WebglAddon());
+    } catch {
+      /* canvas fallback */
+    }
   }
   const l: Live = { term, fit, el, sid: s.sid, applied: JSON.stringify(opts), dispose: () => {}, monitor: [], stats: { rx: 0, tx: 0 }, rxPending: [] };
   live.set(s.sid, l);
@@ -304,7 +318,7 @@ export function ensureTerminal(s: Session) {
     if (p) reportCwd(s.sid, p);
   });
   const input = term.onData((d) => {
-    if (getState().sessions.find((x) => x.sid === s.sid)?.state === 'connected') sendToSession(s.sid, d);
+    if (getState().sessions.find((x) => x.sid === s.sid)?.state === 'connected') sendToSession(s.sid, withCtrl(d));
   });
   const bell = term.onBell(() => playEvent('bell'));
   const resize = term.onResize(({ cols, rows }) => backend.resize(s.sid, cols, rows).catch(() => {}));
@@ -408,4 +422,27 @@ export async function refreshCwd(sid: string) {
   const path = await backend.sessionCwd(sid).catch(() => null);
   if (path && path !== s.cwd?.path) updateSession(sid, { cwd: { path, how: 'system' } });
   return path ? { path, how: 'system' as const } : null;
+}
+
+/**
+ * Phone keyboards have no Ctrl key: the key row arms it for the next key
+ * typed into the terminal (Ctrl+C, Ctrl+D, …).
+ */
+let ctrlArmed = false;
+const ctrlListeners = new Set<(on: boolean) => void>();
+export function armCtrl(on: boolean) {
+  ctrlArmed = on;
+  ctrlListeners.forEach((f) => f(on));
+}
+export function onCtrlArmed(f: (on: boolean) => void) {
+  ctrlListeners.add(f);
+  return () => ctrlListeners.delete(f);
+}
+function withCtrl(d: string) {
+  if (!ctrlArmed || d.length !== 1) return d;
+  armCtrl(false);
+  const c = d.toLowerCase().charCodeAt(0);
+  if (c >= 97 && c <= 122) return String.fromCharCode(c - 96);
+  const map: Record<string, string> = { '[': '\x1b', '\\': '\x1c', ']': '\x1d', ' ': '\x00', '?': '\x7f' };
+  return map[d] ?? d;
 }

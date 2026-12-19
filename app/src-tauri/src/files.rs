@@ -161,7 +161,7 @@ pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<
     if !master_alive(&cfg, &st.control_dir) {
         return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
     }
-    let mut cmd = Command::new("ssh");
+    let mut cmd = Command::new(crate::platform::ssh_program());
     // Always POSIX sh, whatever the login shell is (bash, fish, BusyBox ash...).
     cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(script)));
     crate::run_with_timeout(cmd, stdin, secs)

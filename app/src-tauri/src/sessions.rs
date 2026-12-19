@@ -58,17 +58,12 @@ pub struct Session {
 }
 
 pub fn default_shell() -> String {
-    if cfg!(windows) {
-        "powershell.exe".into()
-    } else {
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
-    }
+    crate::platform::default_shell()
 }
 
 /// Control sockets need a short path (sun_path ≈ 108 bytes) private to the user.
 pub fn control_dir() -> Res<PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("ct2-ssh");
+    let dir = crate::platform::runtime_dir();
     std::fs::create_dir_all(&dir).map_err(err)?;
     #[cfg(unix)]
     {
@@ -89,7 +84,7 @@ fn expand_home(p: &str) -> String {
 /// connection; others reuse it and never prompt.
 pub fn ssh_args(cfg: &SshCfg, control: &Path, interactive: bool) -> Res<Vec<String>> {
     profiles::valid_host(&cfg.host)?;
-    let mut a: Vec<String> = vec![];
+    let mut a: Vec<String> = crate::platform::ssh_platform_args();
     let ctl = format!("ControlPath={}", control.join("%C").display());
     a.extend(["-o".into(), ctl]);
     if interactive {
@@ -124,7 +119,7 @@ pub fn master_alive(cfg: &SshCfg, control: &Path) -> bool {
     // `ssh -O check` must come before the destination.
     let host = args.pop().unwrap();
     args.pop();
-    let mut cmd = std::process::Command::new("ssh");
+    let mut cmd = std::process::Command::new(crate::platform::ssh_program());
     cmd.args(&args).args(["-O", "check", "--", &host]);
     matches!(crate::run_with_timeout(cmd, None, 5), Ok((0, _, _)))
 }
@@ -478,7 +473,7 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
                 Some(p) => (p.ssh.clone(), p.name.clone()),
                 None => ssh_for(&st, &format!("alias:{}", req.target))?,
             };
-            let mut c = CommandBuilder::new("ssh");
+            let mut c = CommandBuilder::new(crate::platform::ssh_program());
             c.args(ssh_args(&cfg, &st.control_dir, true)?);
             if let Some(h) = crate::home_dir() {
                 c.cwd(h);
@@ -489,6 +484,7 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
     let (remove, set) = crate::child_env();
     remove.iter().for_each(|k| cmd.env_remove(k));
     set.into_iter().for_each(|(k, v)| cmd.env(k, v));
+    crate::platform::shell_env().into_iter().for_each(|(k, v)| cmd.env(k, v));
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
 

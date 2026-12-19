@@ -16,6 +16,7 @@ import { MediaPanel } from './panels/MediaPanel';
 import { PortStatsPanel, SerialConfigPanel, SerialConsole, useSerialSession } from './panels/SerialPanel';
 import { Dialogs } from './Dialogs';
 import { Splash } from './Splash';
+import { CompactApp, useCompact } from './Compact';
 import { CrtFx } from './ui/CrtFx';
 import { installSounds } from './sound/sounds';
 
@@ -265,6 +266,23 @@ export function App() {
     if (workspace === 'serial' && s && s.kind !== 'serial' && serial) setState({ activeSid: serial.sid });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace]);
+
+  const compact = useCompact();
+  if (compact) {
+    return (
+      <>
+        <div className={`app compact-app ws-${workspace}`}>
+          <CompactApp />
+          <Notice />
+          <CrtFx />
+        </div>
+        <TerminalHost />
+        <Dialogs />
+        <ContextMenuHost />
+        <Splash />
+      </>
+    );
+  }
 
   let leftCol: React.ReactNode;
   let centerCol: React.ReactNode;

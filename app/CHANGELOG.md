@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Android
+- APK build (Android 8.0+, arm64 + x86_64) with a compact phone layout: bottom
+  tabs, one panel at a time, a terminal key row (Ctrl/Esc/Tab/arrows), sized
+  around the on-screen keyboard.
+- Bundled OpenSSH 10.6p2 client and ssh-keygen (OpenSSL 3.5.10, built by
+  `scripts/build-android-ssh.sh`; ControlMaster patched to rename instead of
+  hard-linking its socket, which Android forbids). Keys, config and
+  known_hosts live in the app's private `~/.ssh`.
+- Links open through Android intents; the terminal uses xterm's DOM renderer
+  and turns off keyboard suggestions on Android.
+
 ### Media
 - The music player, its controls, source switch (This computer / NAS), folder,
   Rescan, NAS… and the song filter stay fixed at the top of the Media tab; only

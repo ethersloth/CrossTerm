@@ -2,6 +2,7 @@
 //! network bridge: it calls typed `ct_*` commands. This module owns shared
 //! state and helpers; features live in the submodules.
 
+mod platform;
 mod ai;
 mod appearance;
 mod copilot;
@@ -73,7 +74,7 @@ pub fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
 }
 
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    platform::home()
 }
 
 /// Split off the longest valid UTF-8 prefix, keeping a trailing partial
@@ -208,7 +209,7 @@ pub fn run_with_timeout(mut cmd: Command, stdin: Option<Vec<u8>>, secs: u64) -> 
 fn initial_root(saved: Option<PathBuf>) -> PathBuf {
     let candidate = std::env::var_os("CROSSTERM_PROJECT")
         .map(PathBuf::from)
-        .or_else(|| cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")))
+        .or_else(|| (cfg!(debug_assertions) && !cfg!(target_os = "android")).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")))
         // AppImages chdir into their mount point and record the launch dir in $OWD.
         .or_else(|| std::env::var_os("OWD").map(PathBuf::from))
         .or_else(|| {
@@ -224,18 +225,25 @@ fn initial_root(saved: Option<PathBuf>) -> PathBuf {
     candidate.canonicalize().unwrap_or(candidate)
 }
 
+/// The running app, for code without a handle (opening links on Android).
+pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before any other thread starts: set_var is not thread-safe.
     #[cfg(unix)]
     adopt_login_path();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_opener::init());
+    builder
         .setup(|app| {
+            let _ = APP.set(app.handle().clone());
             let config_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&config_dir)?;
             std::fs::create_dir_all(&data_dir)?;
+            platform::init(data_dir.clone(), app.path().app_cache_dir()?);
             let control_dir = sessions::control_dir()?;
             let settings = settings::load(&config_dir);
             let root = initial_root(settings.project_root.clone().map(PathBuf::from));

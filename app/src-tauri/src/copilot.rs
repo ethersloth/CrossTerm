@@ -103,7 +103,13 @@ fn answer_server_request(method: &str, params: &Value) -> Value {
 }
 
 pub(crate) fn open_url(url: &str) -> bool {
-    #[cfg(target_os = "linux")]
+    // Android: an intent through the opener plugin (no xdg-open there).
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        return crate::APP.get().is_some_and(|a| a.opener().open_url(url, None::<&str>).is_ok());
+    }
+    #[cfg(all(target_os = "linux", not(target_os = "android")))]
     let mut c = Command::new("xdg-open");
     #[cfg(target_os = "macos")]
     let mut c = Command::new("open");
@@ -113,8 +119,11 @@ pub(crate) fn open_url(url: &str) -> bool {
         c.arg("url.dll,FileProtocolHandler");
         c
     };
-    crate::clean_command(&mut c);
-    c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+    #[cfg(not(target_os = "android"))]
+    {
+        crate::clean_command(&mut c);
+        c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+    }
 }
 
 fn read_message(r: &mut impl BufRead) -> Option<Value> {

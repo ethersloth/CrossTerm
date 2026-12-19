@@ -31,6 +31,42 @@ network request and child process lives in `src-tauri/src/`:
 | `spotify.rs`  | Spotify Web API: PKCE sign-in, keyring token, allow-listed calls |
 | `settings.rs` | `settings.json` in the config dir; API key in the OS keyring |
 
+## Android
+
+The same app builds as an APK (Android 8.0+, arm64 phones and x86_64
+emulators). Below 760 px wide (phones in portrait) it switches to a compact
+layout: one panel at a time with tabs at the bottom (Hosts, Files, Term, Edit,
+AI, Media) and a key row above the terminal (Ctrl for the next key, Esc, Tab,
+arrows, `| ~ / -`). Tablets and landscape use the desktop layout.
+
+SSH uses a bundled OpenSSH 10.6 client (static OpenSSL 3.5), so everything
+works as on the desktop: host-key prompts, ControlMaster sessions, the Remote
+browser and safe saves. Its home is the app's private folder: put keys in
+`~/.ssh` (`id_ed25519`, `id_ecdsa`, `id_rsa` are used automatically) and
+optionally `~/.ssh/config`; known_hosts is kept there too. The local shell is
+Android's `/system/bin/sh` with `ssh` and `ssh-keygen` on its PATH, so
+`ssh-keygen -t ed25519` creates a key in place.
+
+Not on Android: serial ports, desktop media players (MPRIS), the local
+Codex/Claude/Copilot CLIs and inline completion through Copilot (API providers
+work), NAS music (needs `smbclient`), and this device's own metrics (Android
+blocks them; remote metrics work).
+
+Build (needs the Android SDK and NDK r26+, JDK 17+, Rust targets
+`aarch64-linux-android` and `x86_64-linux-android`):
+
+```sh
+export ANDROID_HOME=… NDK_HOME=…/ndk/<version>
+scripts/build-android-ssh.sh          # OpenSSH + OpenSSL into jniLibs (once per version)
+npx tauri android build --apk --target aarch64 x86_64
+```
+
+Release signing reads `src-tauri/gen/android/keystore.properties`
+(`storeFile`, `keyAlias`, `password`; never committed). Without it the release
+APK is unsigned. The source tarballs for the OpenSSH build go in
+`../../crossterm-android-build/src` (see the script header for versions and how
+they were verified).
+
 ## Features
 
 - **Connections**: saved profiles (SSH, serial, local shell) with folders, pins,

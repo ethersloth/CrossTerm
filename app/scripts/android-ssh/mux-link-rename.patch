@@ -1,0 +1,39 @@
+--- a/mux.c	2026-11-04 17:57:26.000000000 -0600
++++ b/mux.c	2026-12-19 11:17:51.950460668 -0600
+@@ -1316,6 +1316,27 @@
+ }
+ 
+ /* Prepare a mux master to listen on a Unix domain socket. */
++/*
++ * CrossTerm for Android: apps may not create hard links (SELinux), so fall
++ * back to rename when the target does not exist yet. The socket directory
++ * is private to the app, so the check-then-rename window is not shared.
++ */
++static int
++ct_link(const char *from, const char *to)
++{
++	struct stat st;
++
++	if (link(from, to) == 0)
++		return 0;
++	if (errno != EACCES && errno != EPERM)
++		return -1;
++	if (lstat(to, &st) == 0) {
++		errno = EEXIST;
++		return -1;
++	}
++	return rename(from, to);
++}
++
+ void
+ muxserver_listen(struct ssh *ssh)
+ {
+@@ -1373,7 +1394,7 @@
+ 	}
+ 
+ 	/* Now atomically "move" the mux socket into position */
+-	if (link(options.control_path, orig_control_path) != 0) {
++	if (ct_link(options.control_path, orig_control_path) != 0) {
+ 		if (errno != EEXIST) {
+ 			fatal_f("link mux listener %s => %s: %s",
+ 			    options.control_path, orig_control_path,
