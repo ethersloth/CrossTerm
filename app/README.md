@@ -12,7 +12,8 @@ and at run time `openssh-clients`; `lrzsz` for ZModem.
 cd app
 npm install
 npm run tauri dev     # Vite + native window, hot reload
-npx tauri build       # AppImage, .deb and .rpm in src-tauri/target/release/bundle/
+scripts/build-linux.sh  # AppImage, .deb and .rpm in src-tauri/target/release/bundle/
+                        # (bundles the GStreamer audio plugins; needs patchelf)
 ```
 
 The webview only calls typed `ct_*` commands; every PTY, serial port, file,
