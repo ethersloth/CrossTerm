@@ -95,6 +95,18 @@ function ProfileDialog({ initial }: { initial: Profile }) {
       setErr(errText(e));
     }
   };
+  // Android's picker hands out content:// links ssh cannot open, so the key is
+  // read by the page and stored in the app's own ~/.ssh instead.
+  const pickKeyFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 64 * 1024) return setErr('That file is too large to be an SSH key.');
+    f.text()
+      .then((t) => backend.keysAdd(f.name, t))
+      .then((r) => { ssh({ identityFile: r.path }); notify(`Key saved as ${r.path}`, 'info'); })
+      .catch((x) => setErr(errText(x)));
+  };
   const pickKey = async () => {
     const f = await openDialog({ multiple: false, directory: false, title: 'Choose an SSH private key', defaultPath: '~/.ssh' });
     if (typeof f === 'string') ssh({ identityFile: f });
@@ -137,7 +149,7 @@ function ProfileDialog({ initial }: { initial: Profile }) {
             <Field label="Port"><input type="number" min={1} max={65535} value={p.ssh.port || 22} onChange={(e) => ssh({ port: Number(e.target.value) })} /></Field>
             <Field label="User"><input value={p.ssh.user} onChange={(e) => ssh({ user: e.target.value.trim() })} placeholder="from ssh config if empty" spellCheck={false} /></Field>
             <Field label="Key file" hint="Optional. Your agent and ~/.ssh/config are used as usual.">
-              <span className="row"><input value={p.ssh.identityFile} onChange={(e) => ssh({ identityFile: e.target.value })} spellCheck={false} /><button className="btn tiny" onClick={pickKey}>Browse…</button></span>
+              <span className="row"><input value={p.ssh.identityFile} onChange={(e) => ssh({ identityFile: e.target.value })} spellCheck={false} />{IS_ANDROID ? <label className="btn tiny file-btn">Choose key…<input type="file" onChange={pickKeyFile} /></label> : <button className="btn tiny" onClick={pickKey}>Browse…</button>}</span>
             </Field>
             <Field label="Jump host"><input value={p.ssh.jumpHost} onChange={(e) => ssh({ jumpHost: e.target.value.trim() })} placeholder="user@bastion (optional)" spellCheck={false} /></Field>
             <div className="field-note">Passwords are typed in the terminal when OpenSSH asks; CrossTerm never stores them. Host keys are checked by OpenSSH against your known_hosts.</div>
@@ -780,7 +792,7 @@ function ExportProfiles() {
   return (
     <div className="pio">
       <div className="field-note">
-        No passwords are included (CrossTerm never stores them). Key files are not copied, only their paths: put the keys in <code>~/.ssh</code> on the other device.
+        No passwords are included (CrossTerm never stores them). Key files are not copied, only their paths: copy the key files over separately, then add them on the other device under Import → Keys this device needs.
       </div>
       <label className="pio-all">
         <input type="checkbox" checked={all} onChange={() => setPicked(all ? new Set() : new Set(profiles.map((p) => p.id)))} /> All profiles ({profiles.length})
@@ -814,6 +826,7 @@ function ImportProfiles() {
   const [report, setReport] = useState<ProfileImportReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [keysTick, setKeysTick] = useState(0);
 
   useEffect(() => {
     setDone(false);
@@ -835,6 +848,7 @@ function ImportProfiles() {
       setReport(r);
       setDone(true);
       await reloadProfiles();
+      setKeysTick((k) => k + 1);
       notify(`Imported ${r.added.length + r.replaced.length} profile(s)`, 'info');
     } catch (e) {
       setErr(errText(e));
@@ -872,6 +886,48 @@ function ImportProfiles() {
       <div className="pio-actions">
         {done ? <span className="note ok">Done. The previous list is kept as profiles.json.bak.</span> : <button className="btn primary" disabled={!n} onClick={run}>Import {n}</button>}
       </div>
+      <MissingKeys tick={keysTick} />
+    </div>
+  );
+}
+
+/** Keys saved profiles point at that are not on this device. Exports never
+ * carry private keys, so each one is picked here from wherever the user
+ * copied it (Download, a USB stick…) and stored in this device's ~/.ssh. */
+function MissingKeys({ tick }: { tick: number }) {
+  const [list, setList] = useState<{ name: string; profiles: string[] }[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const refresh = () => backend.keysMissing().then(setList).catch(() => setList([]));
+  useEffect(() => { refresh(); }, [tick]);
+  const pick = (name: string) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 64 * 1024) return setErr('That file is too large to be an SSH key.');
+    f.text()
+      .then((t) => backend.keysAdd(name, t))
+      .then(async (r) => {
+        setErr(null);
+        notify(`Saved ${r.path}; ${r.relinked.length} profile(s) now use it`, 'info');
+        await reloadProfiles();
+        refresh();
+      })
+      .catch((x) => setErr(`${name}: ${errText(x)}`));
+  };
+  if (!list.length) return null;
+  return (
+    <div className="pio-keys">
+      <div className="subhead">Keys this device needs ({list.length})</div>
+      <div className="field-note">Exports never include private keys. Copy each key file to this device, then choose it here; it is stored in CrossTerm's own ~/.ssh, readable only by CrossTerm.</div>
+      <ul className="import-list warn">
+        {list.map((k) => (
+          <li key={k.name} className="pio-key">
+            <span><b>{k.name}</b> · {k.profiles.join(', ')}</span>
+            <label className="btn tiny file-btn">Choose key file…<input type="file" onChange={pick(k.name)} /></label>
+          </li>
+        ))}
+      </ul>
+      {err && <div className="note bad">{err}</div>}
     </div>
   );
 }

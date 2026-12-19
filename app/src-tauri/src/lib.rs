@@ -308,6 +308,8 @@ pub fn run() {
             profiles::ct_legacy_import,
             profiles::ct_profiles_export,
             profiles::ct_profiles_import,
+            profiles::ct_keys_missing,
+            profiles::ct_keys_add,
             sessions::ct_session_open,
             sessions::ct_session_write,
             sessions::ct_session_write_bytes,

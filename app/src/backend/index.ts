@@ -293,6 +293,10 @@ export const backend = {
   /** All profiles when `ids` is omitted. Writes to `dest` (desktop) or Download (Android); always returns the text. */
   profilesExport: (ids?: string[], dest?: string) => invoke<{ text: string; count: number; path: string | null }>('ct_profiles_export', { ids: ids ?? null, dest: dest ?? null }),
   profilesImport: (text: string, mode: ImportMode, dryRun: boolean) => invoke<ProfileImportReport>('ct_profiles_import', { text, mode, dryRun }),
+  /** Keys that saved profiles point at but this device does not have. */
+  keysMissing: () => invoke<{ name: string; profiles: string[] }[]>('ct_keys_missing'),
+  /** Store a picked private key as ~/.ssh/<name> (0600) and relink profiles expecting it. */
+  keysAdd: (name: string, text: string) => invoke<{ path: string; relinked: string[] }>('ct_keys_add', { name, text }),
 
   settings: () => invoke<Settings>('ct_settings_get'),
   saveSettings: (settings: Settings) => invoke<Settings>('ct_settings_set', { settings }),

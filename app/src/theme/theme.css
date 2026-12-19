@@ -1054,3 +1054,8 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .import-list.warn { columns: 1; }
 .import-list li { overflow-wrap: anywhere; }
 .import-list.warn li { color: var(--warn); }
+
+.pio-keys { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.pio-key { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pio-key > span { min-width: 0; overflow-wrap: anywhere; }
+.pio-key .file-btn { flex: none; }

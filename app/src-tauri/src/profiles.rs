@@ -588,7 +588,129 @@ fn localise_key(p: &mut Profile, home: Option<&Path>) -> Option<String> {
         p.ssh.identity_file = format!("~/.ssh/{name}");
         return Some(format!("{}: key {f} is not here; using ~/.ssh/{name} instead", p.name));
     }
-    Some(format!("{}: key file {f} is not on this device; copy it to ~/.ssh or edit the profile", p.name))
+    Some(format!("{}: key file {f} is not on this device; add it under Keys this device needs below", p.name))
+}
+
+fn expand_key(f: &str, home: Option<&Path>) -> PathBuf {
+    f.strip_prefix("~/").and_then(|r| home.map(|h| h.join(r))).unwrap_or_else(|| PathBuf::from(f))
+}
+
+/// A key that profiles point at but this device does not have.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingKey {
+    /// File name the profiles expect (e.g. id_ed25519).
+    name: String,
+    profiles: Vec<String>,
+}
+
+fn missing_keys(all: &[Profile], home: Option<&Path>) -> Vec<MissingKey> {
+    let mut out: Vec<MissingKey> = vec![];
+    for p in all.iter().filter(|p| p.kind == "ssh" && !p.ssh.identity_file.is_empty()) {
+        if expand_key(&p.ssh.identity_file, home).is_file() {
+            continue;
+        }
+        let Some(name) = Path::new(&p.ssh.identity_file).file_name().and_then(|n| n.to_str()) else { continue };
+        match out.iter_mut().find(|m| m.name == name) {
+            Some(m) => m.profiles.push(p.name.clone()),
+            None => out.push(MissingKey { name: name.into(), profiles: vec![p.name.clone()] }),
+        }
+    }
+    out
+}
+
+/// Profiles whose key file is missing on this device, grouped by file name.
+#[tauri::command]
+pub fn ct_keys_missing(st: State<AppState>) -> Vec<MissingKey> {
+    missing_keys(&load(&st), home_dir().as_deref())
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyAdded {
+    /// Path as profiles store it: ~/.ssh/<name>.
+    path: String,
+    /// Profiles now pointing at it.
+    relinked: Vec<String>,
+}
+
+/// Check a picked key file and return it with LF line ends. Only OpenSSH or
+/// PEM private keys are accepted; the text never leaves this function in errors.
+fn clean_key(text: &str) -> Res<String> {
+    if text.len() > 64 * 1024 {
+        return Err("that file is too large to be an SSH key".into());
+    }
+    let t = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let t = t.trim();
+    if t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-") {
+        return Err("that is a public key (.pub); choose the private key file next to it".into());
+    }
+    if t.starts_with("PuTTY-User-Key-File") {
+        return Err("that is a PuTTY .ppk key; export it in OpenSSH format with PuTTYgen first".into());
+    }
+    let first = t.lines().next().unwrap_or("");
+    let ok = first.starts_with("-----BEGIN ") && first.ends_with("PRIVATE KEY-----") && t.lines().last().is_some_and(|l| l.starts_with("-----END ") && l.ends_with("PRIVATE KEY-----"));
+    if !ok {
+        return Err("that does not look like an SSH private key (expected -----BEGIN … PRIVATE KEY-----)".into());
+    }
+    Ok(format!("{t}\n"))
+}
+
+fn key_file_name(name: &str) -> Res<String> {
+    let n = Path::new(name.trim()).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    let reserved = ["config", "known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2", "environment"];
+    if n.is_empty() || n.len() > 100 || n.starts_with('.') || n.starts_with('-') || n.ends_with(".pub") || reserved.contains(&n.as_str()) || !n.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)) {
+        return Err(format!("{n:?} is not a usable key file name"));
+    }
+    Ok(n)
+}
+
+/// Store a private key in ~/.ssh (0600, never replacing a different key) and
+/// point profiles that expect a key of that name, and cannot find it, at it.
+fn add_key(all: &mut [Profile], home: &Path, name: &str, text: &str) -> Res<KeyAdded> {
+    let name = key_file_name(name)?;
+    let body = clean_key(text)?;
+    let dir = home.join(".ssh");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let dest = dir.join(&name);
+    match std::fs::read_to_string(&dest) {
+        Ok(cur) if cur.replace("\r\n", "\n").trim() == body.trim() => {}
+        Ok(_) => return Err(format!("a different key named {name} is already in ~/.ssh; rename the file you picked and try again")),
+        Err(_) => {
+            let tmp = dir.join(format!(".{name}.tmp"));
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let res = o.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, body.as_bytes())).and_then(|_| std::fs::rename(&tmp, &dest));
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("could not save the key: {e}"));
+            }
+        }
+    }
+    let path = format!("~/.ssh/{name}");
+    let mut relinked = vec![];
+    for p in all.iter_mut().filter(|p| p.kind == "ssh" && !p.ssh.identity_file.is_empty()) {
+        let same = Path::new(&p.ssh.identity_file).file_name().and_then(|n| n.to_str()) == Some(name.as_str());
+        if same && !expand_key(&p.ssh.identity_file, Some(home)).is_file() {
+            p.ssh.identity_file = path.clone();
+            relinked.push(p.name.clone());
+        }
+    }
+    Ok(KeyAdded { path, relinked })
+}
+
+#[tauri::command]
+pub fn ct_keys_add(st: State<AppState>, name: String, text: String) -> Res<KeyAdded> {
+    let home = home_dir().ok_or("no home folder on this device")?;
+    let _g = st.profiles_lock.lock().unwrap();
+    let mut all = load(&st);
+    let r = add_key(&mut all, &home, &name, &text)?;
+    if !r.relinked.is_empty() {
+        write(&st, &all)?;
+    }
+    Ok(r)
 }
 
 fn import_into(all: &mut Vec<Profile>, text: &str, mode: &str, dry_run: bool) -> Res<ProfileImportReport> {
@@ -774,4 +896,42 @@ mod tests {
         let v = serde_json::json!({"name":"Old","type":3,"properties":{}});
         assert!(convert_legacy(&v).is_err());
     }
+    #[test]
+    fn picked_keys_are_stored_privately_and_relink_profiles() {
+        let home = std::env::temp_dir().join(format!("ct-keys-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\r\nAAAA\r\n-----END OPENSSH PRIVATE KEY-----\r\n";
+        let mut a = ssh("a", "A", "10.0.0.1");
+        a.ssh.identity_file = "/home/other/.ssh/work_key".into();
+        let mut b = ssh("b", "B", "10.0.0.2");
+        b.ssh.identity_file = "/home/other/.ssh/other_key".into();
+        let mut all = vec![a, b];
+        let miss = missing_keys(&all, Some(&home));
+        assert_eq!(miss.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["work_key", "other_key"]);
+
+        let r = add_key(&mut all, &home, "work_key", key).unwrap();
+        assert_eq!((r.path.as_str(), r.relinked.clone()), ("~/.ssh/work_key", vec!["A".to_string()]));
+        assert_eq!(all[0].ssh.identity_file, "~/.ssh/work_key");
+        let saved = std::fs::read_to_string(home.join(".ssh/work_key")).unwrap();
+        assert!(saved.ends_with("-----\n") && !saved.contains('\r'));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(home.join(".ssh/work_key")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(missing_keys(&all, Some(&home)).len(), 1);
+        // Same key again is fine; a different key under that name is refused.
+        assert!(add_key(&mut all, &home, "work_key", key).is_ok());
+        let other = key.replace("AAAA", "BBBB");
+        assert!(add_key(&mut all, &home, "work_key", &other).is_err());
+        // Not keys, or names that would clobber ssh's own files.
+        assert!(add_key(&mut all, &home, "x", "ssh-ed25519 AAAA me@pc").unwrap_err().contains("public key"));
+        assert!(add_key(&mut all, &home, "x", "hello").is_err());
+        for bad in ["config", "known_hosts", "../evil", ".hidden", "k.pub", "a b"] {
+            assert!(key_file_name(bad).is_err() || bad == "../evil", "{bad}");
+        }
+        assert_eq!(key_file_name("../evil").unwrap(), "evil");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
 }

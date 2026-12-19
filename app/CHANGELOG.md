@@ -11,6 +11,12 @@
   files. Imported profiles are validated like edited ones; key paths from
   another device map to `~/.ssh/<name>` when that file exists here, else the
   preview says which keys to copy. profiles.json.bak keeps the previous list.
+- Keys this device needs (Import tab): lists keys that saved profiles point at
+  but this device lacks; choosing the file stores it as `~/.ssh/<name>` (0600,
+  OpenSSH/PEM private keys only, never overwriting a different key) and
+  repoints those profiles. Android's profile editor gets the same Choose key…
+  (the system picker's content:// links can't be used as key paths). Exports
+  still never include private keys.
 
 ### Android
 - APK build (Android 8.0+, arm64 + x86_64) with a compact phone layout: bottom
