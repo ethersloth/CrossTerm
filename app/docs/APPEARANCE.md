@@ -91,3 +91,33 @@ theme.
 ## Third-party palettes
 
 See `THIRD_PARTY_THEMES.md`.
+
+## Sounds
+
+Off by default. `src/sound/sounds.ts` plays sounds with WebAudio: the built-in
+set is synthesised; imported packs are decoded from files the backend
+(`src-tauri/src/sounds.rs`) reads from `<config>/sounds/<pack>/audios/`.
+
+Pack format (`package.json`):
+
+```json
+{
+  "name": "My pack",
+  "description": "…",
+  "definitions": [
+    { "type": "keydown", "events": { "13": ["enter.wav"], "default": ["k1.wav", "k2.wav"] } },
+    { "type": "keystroke", "events": { "ctrl-v": ["paste.wav"] } },
+    { "type": "command", "events": { "core:save": ["save.wav"], "crossterm:connect": ["hello.wav"] } }
+  ]
+}
+```
+
+- keydown keys are key codes, plus `default`; a listed file that is not in the
+  pack (e.g. `Silent.wav`) means silence.
+- Commands: `core:save`, `core:paste`, `crossterm:connect`,
+  `crossterm:disconnect`, `crossterm:bell`, `crossterm:error`,
+  `crossterm:dialog`, `crossterm:theme`.
+- Import limits: zip ≤ 128 MB, sound ≤ 8 MB, pack ≤ 96 MB and 400 sounds;
+  .wav/.ogg/.mp3/.flac only; names are plain (no paths), zip entries that would
+  leave the folder are skipped, symlinks are not followed.
+- Per-event choices live in `appearance.sound.map[pack][event]`.

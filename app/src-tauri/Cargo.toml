@@ -25,3 +25,4 @@ serialport = "4.10.1"
 tauri = { version = "2.13.1", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 uuid = { version = "1.29.3", features = ["v4"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

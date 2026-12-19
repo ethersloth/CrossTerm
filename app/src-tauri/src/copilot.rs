@@ -161,7 +161,14 @@ fn start(app: &AppHandle) -> Res<Arc<Server>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Copilot completion engine not found ({e}). Install it in AI accounts."))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                // The frontend looks for "not installed" to offer setup instead of an error.
+                format!("{BIN} is not installed. Install it in AI accounts.")
+            } else {
+                format!("could not start {BIN}: {e}")
+            }
+        })?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let srv = Arc::new(Server {

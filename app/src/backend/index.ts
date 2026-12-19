@@ -4,6 +4,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
+/** A sound pack as stored: its package.json text and audio file names. */
+export interface SoundPackFiles {
+  id: string;
+  manifest: string;
+  files: string[];
+}
+
 export interface InitInfo {
   hostname: string;
   user: string;
@@ -296,6 +303,10 @@ export const backend = {
   customThemesSave: (json: string) => invoke<void>('ct_custom_themes_save', { json }),
   themeFileRead: (path: string) => invoke<string>('ct_theme_file_read', { path }),
   themeFileWrite: (path: string, json: string) => invoke<void>('ct_theme_file_write', { path, json }),
+  soundPacks: () => invoke<SoundPackFiles[]>('ct_sound_packs'),
+  soundPackImport: (path: string) => invoke<string[]>('ct_sound_pack_import', { path }),
+  soundPackRemove: (id: string) => invoke<void>('ct_sound_pack_remove', { id }),
+  soundRead: (id: string, file: string) => invoke<ArrayBuffer>('ct_sound_read', { id, file }),
   onCopilotStatus: (f: (s: CopilotStatus) => void) => listen<CopilotStatus>('copilot-status', (e) => f(e.payload)),
   aiModels: () => invoke<string[]>('ct_ai_models'),
   aiTest: () => invoke<string>('ct_ai_test'),

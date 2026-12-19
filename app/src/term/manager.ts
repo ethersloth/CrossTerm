@@ -9,6 +9,7 @@ import { themeById } from '../theme/themes';
 import { withAlpha } from '../theme/colour';
 import { crtLevels, fontStack } from '../theme/appearance';
 import { backend } from '../backend';
+import { playEvent } from '../sound/sounds';
 import { errText, getState, notify, sessionProfile, sessionTheme, setState, updateSession, type Session, type Theme } from '../store';
 
 export const xtermTheme = (id: Theme) => themeById(id).term;
@@ -287,10 +288,11 @@ export function ensureTerminal(s: Session) {
   const input = term.onData((d) => {
     if (getState().sessions.find((x) => x.sid === s.sid)?.state === 'connected') sendToSession(s.sid, d);
   });
+  const bell = term.onBell(() => playEvent('bell'));
   const resize = term.onResize(({ cols, rows }) => backend.resize(s.sid, cols, rows).catch(() => {}));
   l.dispose = () => {
     l.ghost?.();
-    offData(); offBin(); offExit(); offXfer(); input.dispose(); resize.dispose(); term.dispose(); el.remove();
+    offData(); offBin(); offExit(); offXfer(); input.dispose(); bell.dispose(); resize.dispose(); term.dispose(); el.remove();
     clearTimeout(l.rxTimer);
   };
 

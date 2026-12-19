@@ -35,6 +35,24 @@ export interface TypePrefs {
   density: Density;
 }
 
+/** Things that can make a sound. */
+export const SOUND_EVENTS = ['key', 'enter', 'paste', 'save', 'connect', 'disconnect', 'bell', 'error', 'dialog', 'theme'] as const;
+export type SoundEvent = (typeof SOUND_EVENTS)[number];
+/** Per event: 'off', 'synth', 'file:<name>' or 'group:<prefix>'; absent = the pack's own choice. */
+export type SoundChoice = string;
+export interface SoundPrefs {
+  enabled: boolean;
+  volume: number;
+  /** 'synth' (built in) or an imported pack id. */
+  pack: string;
+  /** Keys, Enter and key combinations. */
+  typing: boolean;
+  /** Paste, save, connections, bell, errors, dialogs, theme changes. */
+  events: boolean;
+  /** Choices per pack, by event. */
+  map: Record<string, Partial<Record<SoundEvent, SoundChoice>>>;
+}
+
 export interface Appearance {
   version: 1;
   /** App theme when switching is manual. */
@@ -46,6 +64,7 @@ export interface Appearance {
   override: string | null;
   crt: CrtPrefs;
   type: TypePrefs;
+  sound: SoundPrefs;
 }
 
 export const FONTS: { name: string; note?: string }[] = [
@@ -79,6 +98,7 @@ export function defaultAppearance(theme = 'vapor', crtOn = false): Appearance {
       termFont: 'IBM Plex Mono', termSize: 14, editorFont: 'IBM Plex Mono', editorSize: 14, lineHeight: 1.15, letterSpacing: 0,
       cursorStyle: 'block', cursorBlink: true, accent: '', termOpacity: 1, density: 'standard',
     },
+    sound: { enabled: false, volume: 0.5, pack: 'synth', typing: true, events: true, map: {} },
   };
 }
 
@@ -129,6 +149,33 @@ export function loadAppearance(raw: unknown, legacyTheme: unknown, legacyCrt: un
       termOpacity: num(t.termOpacity, 0.5, 1, 1),
       density: oneOf(t.density, ['compact', 'standard', 'cinematic'] as const, 'standard'),
     },
+    sound: loadSound(r.sound, d.sound),
+  };
+}
+
+const CHOICE = /^(off|synth|file:[\w .()-]{1,96}|group:[\w .()-]{1,96})$/;
+function loadSound(raw: unknown, d: SoundPrefs): SoundPrefs {
+  if (typeof raw !== 'object' || raw === null) return d;
+  const r = raw as Record<string, any>;
+  const map: SoundPrefs['map'] = {};
+  if (typeof r.map === 'object' && r.map) {
+    for (const [pack, m] of Object.entries(r.map).slice(0, 64)) {
+      if (!/^[\w .()-]{1,64}$/.test(pack) || typeof m !== 'object' || !m) continue;
+      const out: Partial<Record<SoundEvent, SoundChoice>> = {};
+      for (const ev of SOUND_EVENTS) {
+        const v = (m as Record<string, unknown>)[ev];
+        if (typeof v === 'string' && CHOICE.test(v)) out[ev] = v;
+      }
+      map[pack] = out;
+    }
+  }
+  return {
+    enabled: r.enabled === true,
+    volume: num(r.volume, 0, 1, d.volume),
+    pack: typeof r.pack === 'string' && /^[\w .()-]{1,64}$/.test(r.pack) ? r.pack : 'synth',
+    typing: r.typing !== false,
+    events: r.events !== false,
+    map,
   };
 }
 

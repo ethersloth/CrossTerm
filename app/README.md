@@ -76,6 +76,14 @@ network request and child process lives in `src-tauri/src/`:
   - Per connection: a profile can carry its own theme and a short label
     (PROD, LAB…) shown on its tab, in the list and in the title bar.
   See `docs/APPEARANCE.md` for the format and `THIRD_PARTY_THEMES.md` for credits.
+- **Sounds** (Appearance → Sounds, off by default): short sounds for typing,
+  Enter, key combinations, paste, save, session connect/end, terminal bell,
+  errors, dialogs and theme changes. Built-in sounds are synthesised (no audio
+  files). Import a sound pack (.zip or folder with `package.json` and its audio
+  files, the keydown / keystroke / command format keyboard-sound packs use); each
+  event can use the pack's own choice, one file, any file of a numbered group,
+  the built-in sound, or nothing. Packs are copied to `sounds/` in the config
+  folder; CrossTerm ships none.
 - **AI assistant**: Codex (`exec --sandbox read-only`), Claude Code (Read/Grep/Glob
   tools only), Copilot CLI (shell and write tools denied), or an
   OpenAI-compatible endpoint (http only for local/private hosts). The context box

@@ -12,18 +12,20 @@ import {
   ANSI_NAMES, CATEGORIES, UI_KEYS, allThemes, customThemes, isBuiltIn, setCustomThemes, themeById,
   type CrtLevels, type EditorColours, type Syntax, type ThemeDef,
 } from './theme/themes';
-import { FONTS, crtLevels, crtVars, fontInstalled, type Appearance, type CursorStyle, type Density } from './theme/appearance';
+import { FONTS, SOUND_EVENTS, crtLevels, crtVars, fontInstalled, type Appearance, type CursorStyle, type Density, type SoundEvent, type SoundPrefs } from './theme/appearance';
+import { EVENT_LABELS, fileGroups, loadPacks, onLastSound, onPacksChanged, packDefault, playEvent, recentSounds, soundPacks, type SoundPack } from './sound/sounds';
 import { duplicate, exportJson, importJson, newCustomId, toStore } from './theme/custom';
 import { hex6, isColour } from './theme/colour';
 import { CrtFx } from './ui/CrtFx';
 
-type Section = 'themes' | 'effects' | 'type' | 'auto' | 'custom';
+type Section = 'themes' | 'effects' | 'type' | 'auto' | 'custom' | 'sounds';
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'themes', label: 'Themes' },
   { id: 'effects', label: 'CRT effects' },
   { id: 'type', label: 'Fonts & layout' },
   { id: 'auto', label: 'Automatic switching' },
   { id: 'custom', label: 'Custom themes' },
+  { id: 'sounds', label: 'Sounds' },
 ];
 
 const CRT_SLIDERS: { key: keyof CrtLevels; label: string }[] = [
@@ -36,6 +38,135 @@ const CRT_SLIDERS: { key: keyof CrtLevels; label: string }[] = [
 
 /** Theme tokens as inline CSS variables, so a preview shows that theme whatever the app uses. */
 const vars = (t: ThemeDef) => ({ ...t.ui } as React.CSSProperties);
+
+// ---------------------------------------------------------------- sounds
+
+function describeDefault(p: SoundPack, ev: SoundEvent) {
+  const files = packDefault(p, ev);
+  if (!files || !files.length) return 'none';
+  const present = files.filter((f) => p.files.includes(f));
+  if (!present.length) return 'silent';
+  return present.length === 1 ? present[0] : `${present.length} sounds`;
+}
+
+function SoundsSection({ prefs, set }: { prefs: SoundPrefs; set: (p: Partial<SoundPrefs>) => void }) {
+  const [packs, setPacks] = useState(soundPacks());
+  useEffect(() => onPacksChanged(() => setPacks(soundPacks())), []);
+  const [recent, setRecent] = useState(recentSounds());
+  useEffect(() => onLastSound(() => setRecent(recentSounds())), []);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const pack = packs.find((p) => p.id === prefs.pack) ?? null;
+  const choices = (pack && prefs.map[pack.id]) || {};
+  const groups = pack ? fileGroups(pack.files) : [];
+  const combos = pack ? Object.keys(pack.keystroke) : [];
+
+  const setChoice = (ev: SoundEvent, v: string) => {
+    if (!pack) return;
+    const next = { ...choices };
+    if (v) next[ev] = v;
+    else delete next[ev];
+    set({ map: { ...prefs.map, [pack.id]: next } });
+  };
+  const importPack = async (directory: boolean) => {
+    setMsg(null);
+    const path = await openDialog(directory ? { multiple: false, directory: true } : { multiple: false, directory: false, filters: [{ name: 'Sound pack (.zip or package.json)', extensions: ['zip', 'json'] }] });
+    if (typeof path !== 'string') return;
+    setBusy(true);
+    try {
+      const names = await backend.soundPackImport(path);
+      await loadPacks();
+      const first = soundPacks().find((p) => p.name === names[0]);
+      if (first) set({ pack: first.id, enabled: true });
+      setMsg(`Imported ${names.map((n) => `“${n}”`).join(', ')}`);
+    } catch (e) {
+      setMsg(`Import failed: ${errText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const removePack = async () => {
+    if (!pack) return;
+    try {
+      await backend.soundPackRemove(pack.id);
+      const { [pack.id]: _gone, ...rest } = prefs.map;
+      set({ pack: 'synth', map: rest });
+      setConfirm(false);
+      await loadPacks();
+      setMsg(`Removed “${pack.name}”`);
+    } catch (e) {
+      setMsg(`Not removed: ${errText(e)}`);
+    }
+  };
+
+  return (
+    <>
+      <label className="switch-row">
+        <input type="checkbox" checked={prefs.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+        <span><b>Sound feedback</b> <span className="muted">· short sounds for typing and app events; nothing is recorded</span></span>
+      </label>
+      <fieldset className="ap-group" disabled={!prefs.enabled}>
+        <label className="slider-row">
+          <span>Volume</span>
+          <input type="range" min={0} max={1} step={0.05} value={prefs.volume} onChange={(e) => set({ volume: Number(e.target.value) })} />
+          <span className="slider-val">{Math.round(prefs.volume * 100)}%</span>
+        </label>
+        <label className="switch-row"><input type="checkbox" checked={prefs.typing} onChange={(e) => set({ typing: e.target.checked })} /><span>Typing <span className="muted">· keys, Enter and key combinations</span></span></label>
+        <label className="switch-row"><input type="checkbox" checked={prefs.events} onChange={(e) => set({ events: e.target.checked })} /><span>App events <span className="muted">· paste, save, connect, session end, bell, errors, dialogs, theme changes</span></span></label>
+
+        <div className="subhead">Sound pack</div>
+        <div className="custom-bar">
+          <select value={pack ? pack.id : 'synth'} onChange={(e) => { setConfirm(false); set({ pack: e.target.value }); }} aria-label="Sound pack">
+            <option value="synth">Built-in (synthesised)</option>
+            {packs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <button className="btn" disabled={busy} onClick={() => importPack(false)}>Import .zip…</button>
+          <button className="btn" disabled={busy} onClick={() => importPack(true)}>Import folder…</button>
+          <span className="spacer" />
+          {pack && (confirm ? (
+            <>
+              <span className="muted small">Remove “{pack.name}”?</span>
+              <button className="btn danger" onClick={removePack}>Remove</button>
+              <button className="btn" onClick={() => setConfirm(false)}>Keep</button>
+            </>
+          ) : <button className="btn danger" onClick={() => setConfirm(true)}>Remove…</button>)}
+        </div>
+        {msg && <div className={`field-note ${msg.startsWith('Import failed') || msg.startsWith('Not removed') ? 'err' : ''}`}>{msg}</div>}
+        <div className="field-note">
+          {pack
+            ? <>{pack.description || pack.name} · {pack.files.length} sounds{combos.length ? ` · also plays on ${combos.slice(0, 6).join(', ')}${combos.length > 6 ? '…' : ''}` : ''}</>
+            : 'CrossTerm’s own sounds, generated as they play. Import a sound pack (a .zip or folder with package.json and its audio files) to use recorded sounds.'}
+        </div>
+
+        <div className="subhead">Events</div>
+        <div className="sound-rows">
+          {SOUND_EVENTS.map((ev) => (
+            <div key={ev} className="sound-row">
+              <span>{EVENT_LABELS[ev]}</span>
+              {pack ? (
+                <select value={choices[ev] ?? ''} onChange={(e) => setChoice(ev, e.target.value)} aria-label={`Sound for ${EVENT_LABELS[ev]}`}>
+                  <option value="">Pack’s own ({describeDefault(pack, ev)})</option>
+                  <option value="off">Off</option>
+                  <option value="synth">Built-in sound</option>
+                  {groups.length > 0 && <optgroup label="Any of">{groups.map((g) => <option key={g.prefix} value={`group:${g.prefix}`}>{g.prefix} ({g.count})</option>)}</optgroup>}
+                  <optgroup label="One sound">{pack.files.map((f) => <option key={f} value={`file:${f}`}>{f}</option>)}</optgroup>
+                </select>
+              ) : <span className="muted small">Built-in</span>}
+              <button className="btn tiny" onClick={() => playEvent(ev, { test: true })} aria-label={`Play ${EVENT_LABELS[ev]}`}>Play</button>
+            </div>
+          ))}
+        </div>
+        <div className="field-note" aria-live="polite">
+          Recent sounds: {recent.length ? recent.map((l, i) => (
+            <span key={i} className="sound-recent">{l.event === 'combo' ? 'Key combination' : EVENT_LABELS[l.event]} → {l.error ? <span className="err">{l.error}</span> : l.source}</span>
+          )) : 'none yet'}
+        </div>
+        <div className="field-note">Imported packs are copied into CrossTerm’s config folder and stay on this computer. Besides keydown, keystroke and core:save, a pack’s package.json can name sounds for the commands crossterm:connect, crossterm:disconnect, crossterm:bell, crossterm:error, crossterm:dialog, crossterm:theme and core:paste.</div>
+      </fieldset>
+    </>
+  );
+}
 
 // ---------------------------------------------------------------- thumbnails
 
@@ -519,6 +650,8 @@ export function AppearanceDialog({ section: initial }: { section?: string }) {
               </div>
             </>
           )}
+
+          {section === 'sounds' && <SoundsSection prefs={appearance.sound} set={(p) => setAppearance((a) => ({ sound: { ...a.sound, ...p } }))} />}
 
           {section === 'custom' && (
             <>

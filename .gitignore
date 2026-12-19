@@ -37,3 +37,6 @@ Thumbs.db
 .vscode/
 # Local design references (not shipped)
 /design-reference/
+
+# Personal sound packs (imported into the app, not shipped)
+/Alien Soundset.zip

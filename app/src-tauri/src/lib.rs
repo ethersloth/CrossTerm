@@ -10,6 +10,7 @@ mod media;
 mod profiles;
 mod sessions;
 mod settings;
+mod sounds;
 mod telemetry;
 
 use std::collections::HashMap;
@@ -258,6 +259,10 @@ pub fn run() {
             appearance::ct_custom_themes_save,
             appearance::ct_theme_file_read,
             appearance::ct_theme_file_write,
+            sounds::ct_sound_packs,
+            sounds::ct_sound_pack_import,
+            sounds::ct_sound_pack_remove,
+            sounds::ct_sound_read,
             files::ct_read_dir,
             files::ct_read_file,
             files::ct_write_file,

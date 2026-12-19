@@ -137,6 +137,12 @@ export function setAppearance(patch: Partial<Appearance> | ((a: Appearance) => P
   setState((s) => ({ appearance: { ...s.appearance, ...(typeof patch === 'function' ? patch(s.appearance) : patch) } }));
 }
 
+/** Calls `f` after every state change; returns the unsubscribe. */
+export function subscribe(f: () => void) {
+  subs.add(f);
+  return () => subs.delete(f);
+}
+
 export function getState() {
   return state;
 }

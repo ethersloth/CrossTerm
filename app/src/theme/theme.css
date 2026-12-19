@@ -878,3 +878,9 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .subhead .btn { font: 12px var(--mono); text-transform: none; letter-spacing: 0; }
 /* xterm.css paints the viewport black; .term-host::before already paints the theme colour. */
 .term-host .xterm .xterm-viewport { background-color: transparent !important; }
+
+/* Appearance → Sounds */
+.sound-rows { display: grid; gap: 4px; }
+.sound-row { display: grid; grid-template-columns: 140px 1fr auto; gap: 8px; align-items: center; }
+.sound-row select { min-width: 0; }
+.sound-recent { display: block; padding-left: 1em; }

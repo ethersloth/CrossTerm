@@ -11,6 +11,7 @@ import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../
 
 import { allThemes, isThemeId, monacoTheme, onThemesChanged } from '../theme/themes';
 import { fontStack } from '../theme/appearance';
+import { playEvent } from '../sound/sounds';
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -129,6 +130,7 @@ async function saveActive() {
       : await backend.writeFile(f.path, model.getValue(), f.mtimeMs);
     setState((st) => ({ files: st.files.map((x) => (x.key === f.key ? { ...x, mtimeMs, dirty: false } : x)) }));
     notify(`Saved ${displayPath(f)}${f.remote ? ' on the device' : ''}`, 'info');
+    playEvent('save');
   } catch (e) {
     notify(`Not saved: ${errText(e)}`);
   }
@@ -139,7 +141,7 @@ async function saveActive() {
 // Never send likely-secret files to a completion provider.
 const SENSITIVE = /(^|\/)(\.env(\..*)?|id_[a-z0-9_]+|.*\.(pem|key|p12|pfx|kdbx)|credentials(\.json)?|\.netrc|shadow|known_hosts|authorized_keys)$/i;
 
-let completionState: 'idle' | 'asking' | 'error' = 'idle';
+let completionState: 'idle' | 'asking' | 'error' | 'setup' = 'idle';
 let completionError = '';
 const completionSubs = new Set<() => void>();
 function setCompletion(st: typeof completionState, err = '') {
@@ -148,9 +150,18 @@ function setCompletion(st: typeof completionState, err = '') {
   completionSubs.forEach((f) => f());
 }
 
+// When Copilot's engine is missing, typing doesn't retry it on every key;
+// AI accounts (where it is installed) or Alt+\ clear this.
+let copilotMissing = false;
+window.addEventListener('ct-ai-accounts-changed', () => {
+  copilotMissing = false;
+  if (completionState === 'setup') setCompletion('idle');
+});
+
 // GitHub Copilot through its language server (the engine VS Code uses).
 async function copilotItems(model: monaco.editor.ITextModel, position: monaco.Position, explicit: boolean, token: monaco.CancellationToken) {
   // Short pause so a burst of keystrokes makes one request.
+  if (copilotMissing && !explicit) return { items: [] };
   await new Promise((r) => setTimeout(r, explicit ? 0 : 250));
   if (token.isCancellationRequested) return { items: [] };
   const opts = model.getOptions();
@@ -166,6 +177,7 @@ async function copilotItems(model: monaco.editor.ITextModel, position: monaco.Po
       insertSpaces: opts.insertSpaces,
       explicit,
     });
+    copilotMissing = false;
     setCompletion('idle');
     if (token.isCancellationRequested) return { items: [] };
     return {
@@ -183,7 +195,9 @@ async function copilotItems(model: monaco.editor.ITextModel, position: monaco.Po
       suppressSuggestions: true,
     };
   } catch (e) {
-    setCompletion('error', errText(e));
+    const msg = errText(e);
+    copilotMissing = /not installed/i.test(msg);
+    setCompletion(copilotMissing ? 'setup' : 'error', msg);
     return { items: [] };
   }
 }
@@ -247,6 +261,12 @@ function CompletionStatus() {
     c.provider === 'openai'
       ? `${c.model || 'model?'} @ ${c.baseUrl.replace(/^https?:\/\//, '').split('/')[0]}`
       : c.provider === 'claude' ? 'Claude Code' : c.provider === 'copilot' ? 'GitHub Copilot' : 'Codex';
+  if (c.provider === 'copilot' && completionState === 'setup')
+    return (
+      <span title={completionError}>
+        GitHub Copilot isn’t set up: its completion engine is not installed · <a onClick={() => setState({ dialog: { kind: 'ai' } })}>Set up…</a>
+      </span>
+    );
   return (
     <span title={completionError}>
       {completionState === 'asking' ? 'Thinking… ' : completionState === 'error' ? `Completion failed: ${completionError.slice(0, 80)} · ` : ''}

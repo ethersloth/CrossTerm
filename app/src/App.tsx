@@ -15,6 +15,9 @@ import { PortStatsPanel, SerialConfigPanel, SerialConsole, useSerialSession } fr
 import { Dialogs } from './Dialogs';
 import { Splash } from './Splash';
 import { CrtFx } from './ui/CrtFx';
+import { installSounds } from './sound/sounds';
+
+installSounds();
 import { IconBranch, IconCheck, IconGear, IconLayout, IconPalette, IconPlus, IconSerial, IconSpark, IconSplit, IconTerminal } from './ui/icons';
 
 const WORKSPACES: { id: Workspace; label: string }[] = [
