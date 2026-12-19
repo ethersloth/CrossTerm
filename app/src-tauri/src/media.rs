@@ -110,6 +110,16 @@ pub struct Track {
     folder: String,
 }
 
+impl Track {
+    pub fn new(path: String, name: String, folder: String) -> Track {
+        Track { path, name, folder }
+    }
+    /// Folder, then name, ignoring case.
+    pub fn sort_key(&self) -> (String, String) {
+        (self.folder.to_lowercase(), self.name.to_lowercase())
+    }
+}
+
 const AUDIO: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav"];
 
 fn walk(dir: &Path, base: &Path, out: &mut Vec<Track>, depth: usize) {

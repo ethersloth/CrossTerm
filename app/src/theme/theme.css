@@ -645,6 +645,15 @@ input[type='color'] { width: 44px; height: 26px; background: transparent; border
 .track .tf { color: var(--muted); font-size: 11px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track.on .tf { color: var(--select-ink); }
 
+/* network music (SMB) */
+.music-src { margin: 0 0 6px; }
+.smb-form { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--frame-dim); border-radius: var(--radius); padding: 8px; margin-bottom: 8px; background: var(--panel-raised); }
+.smb-form label { display: grid; grid-template-columns: 76px 1fr; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.smb-form input, .smb-form select { min-width: 0; }
+.smb-share { display: flex; gap: 6px; min-width: 0; }
+.smb-share > :first-child { flex: 1; min-width: 0; }
+.smb-btns { display: flex; gap: 6px; }
+
 /* spotify */
 .sp-art { flex: none; border-radius: 2px; object-fit: cover; border: 1px solid var(--frame-dim); }
 .sp-art.ph { display: grid; place-items: center; color: var(--accent-2); background: var(--panel-raised); font-size: 14px; }

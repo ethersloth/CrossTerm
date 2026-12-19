@@ -290,7 +290,7 @@ function Browse({ playOn, setError }: { playOn: (body: unknown) => void; setErro
       {tab === 'playlists' && open && (
         <div className="tree-toolbar">
           <button className="btn tiny" onClick={() => setOpen(null)}>‹ Playlists</button>
-          <span className="path" title={open.name}>{open.name}</span>
+          <span className="path" title={open.name}><bdi>{open.name}</bdi></span>
           <button className="btn tiny" onClick={() => playOn({ context_uri: open.uri })}>Play all</button>
         </div>
       )}

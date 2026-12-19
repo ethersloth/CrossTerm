@@ -27,6 +27,7 @@ network request and child process lives in `src-tauri/src/`:
 | `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
 | `ai.rs`       | Codex / Claude Code / Copilot CLIs and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
+| `smb.rs`      | music from an SMB share (NAS) via `smbclient`, local song cache |
 | `spotify.rs`  | Spotify Web API: PKCE sign-in, keyring token, allow-listed calls |
 | `settings.rs` | `settings.json` in the config dir; API key in the OS keyring |
 
@@ -97,6 +98,15 @@ network request and child process lives in `src-tauri/src/`:
   `.env`, keys and `known_hosts` never get completions.
 - **Media**: play/pause/next for desktop players over MPRIS (Spotify, browsers,
   …) and a local music player with a spectrum visualiser.
+- **Music from a NAS** (Media → Music → NAS…): server, user name, password,
+  share (Find shares lists them) and an optional folder. CrossTerm lists the
+  share with Samba's `smbclient` (Fedora: `samba-client`), so nothing is
+  mounted and no root is needed; each song is copied into a 2 GB cache under
+  the data folder as it plays, and the next one is fetched ahead. The password
+  is kept in the OS keyring and handed to smbclient in a mode-0600 credentials
+  file that is deleted straight after. Switch between This computer and NAS
+  above the track list. On Windows, a `\\server\share` folder works as a
+  local folder.
 - **Spotify** (Media tab): now playing, play/pause/next/previous, shuffle,
   repeat, seek, volume and device choice for any of your Spotify devices, plus
   your playlists, liked songs, recently played and search. Each user registers

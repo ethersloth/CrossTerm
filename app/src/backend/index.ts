@@ -182,6 +182,18 @@ export interface SpotifyStatus {
   user: string;
   remembered: boolean;
 }
+export interface SmbSource {
+  host: string;
+  share: string;
+  folder: string;
+  user: string;
+  domain: string;
+}
+export interface SmbStatus {
+  source: SmbSource | null;
+  active: boolean;
+  hasPassword: boolean;
+}
 export interface Track {
   path: string;
   name: string;
@@ -329,6 +341,14 @@ export const backend = {
   mediaPlayers: () => invoke<MediaPlayer[]>('ct_media_players'),
   mediaControl: (bus: string, action: string) => invoke<void>('ct_media_control', { bus, action }),
   mediaScan: (dir?: string) => invoke<Track[]>('ct_media_scan', { dir: dir ?? null }),
+  smbStatus: () => invoke<SmbStatus>('ct_smb_status'),
+  smbShares: (source: SmbSource, password: string) => invoke<string[]>('ct_smb_shares', { source, password }),
+  smbSave: (source: SmbSource, password: string) => invoke<SmbStatus>('ct_smb_save', { source, password }),
+  smbUse: (active: boolean) => invoke<SmbStatus>('ct_smb_use', { active }),
+  smbForget: () => invoke<SmbStatus>('ct_smb_forget'),
+  smbScan: () => invoke<Track[]>('ct_smb_scan'),
+  /** Copies a song from the NAS into the local cache; returns its local path. */
+  smbFetch: (url: string) => invoke<string>('ct_smb_fetch', { url }),
   spotifyStatus: () => invoke<SpotifyStatus>('ct_spotify_status'),
   spotifySetClient: (clientId: string) => invoke<SpotifyStatus>('ct_spotify_set_client', { clientId }),
   spotifyLogin: () => invoke<SpotifyStatus>('ct_spotify_login'),

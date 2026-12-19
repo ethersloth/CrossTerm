@@ -29,13 +29,15 @@ done
 [ -n "$helpers" ] || { echo "gst-plugin-scanner not found" >&2; exit 1; }
 
 # Output, mixing and conversion; containers and decoders for sound packs and
-# the music player (wav, ogg/vorbis, opus, flac, mp3, m4a/aac).
+# the music player (wav, ogg/vorbis, opus, flac, mp3, m4a/aac); audiofx has
+# scaletempo and debugutilsbad fakevideosink, which WebKit's media player uses.
 plugins=(
   coreelements app playback typefindfunctions autodetect volume
   audioconvert audioresample audiomixer audiorate interleave audioparsers
   pulseaudio pipewire alsa
   wavparse ogg vorbis opus opusparse flac mpg123 isomp4 matroska fdkaac
   id3demux apetag icydemux gio
+  audiofx debugutilsbad
 )
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

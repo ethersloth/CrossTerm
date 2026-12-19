@@ -10,6 +10,7 @@ mod media;
 mod profiles;
 mod sessions;
 mod settings;
+mod smb;
 mod sounds;
 mod spotify;
 mod telemetry;
@@ -241,6 +242,7 @@ pub fn run() {
             if let Some(dir) = settings.music_dir.as_ref() {
                 let _ = app.asset_protocol_scope().allow_directory(dir, true);
             }
+            smb::allow_cache(app.handle(), &data_dir);
             app.manage(AppState {
                 root: RwLock::new(root),
                 config_dir,
@@ -271,6 +273,13 @@ pub fn run() {
             spotify::ct_spotify_logout,
             spotify::ct_spotify_open_dashboard,
             spotify::ct_spotify_call,
+            smb::ct_smb_status,
+            smb::ct_smb_shares,
+            smb::ct_smb_save,
+            smb::ct_smb_use,
+            smb::ct_smb_forget,
+            smb::ct_smb_scan,
+            smb::ct_smb_fetch,
             files::ct_read_dir,
             files::ct_read_file,
             files::ct_write_file,

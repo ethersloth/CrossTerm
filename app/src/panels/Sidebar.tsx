@@ -238,7 +238,7 @@ function ProjectTree() {
   return (
     <div className="panel-body tree" style={{ paddingLeft: 4 }}>
       <div className="tree-toolbar">
-        <span className="path" title={info?.projectRoot}>{info?.projectRoot}</span>
+        <span className="path" title={info?.projectRoot}><bdi>{info?.projectRoot}</bdi></span>
         <button className="btn tiny" onClick={chooseProjectFolder}>Open Folder…</button>
       </div>
       {entries?.map((e) => <TreeNode key={e.path} entry={e} depth={0} />)}
