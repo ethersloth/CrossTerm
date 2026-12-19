@@ -11,6 +11,7 @@ mod profiles;
 mod sessions;
 mod settings;
 mod sounds;
+mod spotify;
 mod telemetry;
 
 use std::collections::HashMap;
@@ -263,6 +264,13 @@ pub fn run() {
             sounds::ct_sound_pack_import,
             sounds::ct_sound_pack_remove,
             sounds::ct_sound_read,
+            spotify::ct_spotify_status,
+            spotify::ct_spotify_set_client,
+            spotify::ct_spotify_login,
+            spotify::ct_spotify_login_cancel,
+            spotify::ct_spotify_logout,
+            spotify::ct_spotify_open_dashboard,
+            spotify::ct_spotify_call,
             files::ct_read_dir,
             files::ct_read_file,
             files::ct_write_file,

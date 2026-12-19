@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend, type MediaPlayer, type Track } from '../backend';
 import { errText, notify, setState, useStore } from '../store';
 import { IconSearch } from '../ui/icons';
+import { SpotifySection } from './SpotifyPanel';
 
 // One audio element for the app lifetime: music keeps playing when the panel
 // is hidden or the workspace changes.
@@ -79,7 +80,7 @@ function Players() {
   const control = (bus: string, action: string) =>
     backend.mediaControl(bus, action).then(() => backend.mediaPlayers().then(setPlayers)).catch((e) => notify(errText(e)));
   if (players === null) return <div className="note">Looking for media players…</div>;
-  if (!players.length) return <div className="empty-line">No desktop players running. Start Spotify (or any MPRIS player) and it appears here.</div>;
+  if (!players.length) return <div className="empty-line">No desktop players running. Players such as the Spotify app, VLC or a browser playing media appear here.</div>;
   return (
     <>
       {players.map((p) => (
@@ -213,6 +214,8 @@ function LocalMusic() {
 export function MediaPanel() {
   return (
     <div className="panel-body media">
+      <div className="subhead">Spotify</div>
+      <SpotifySection />
       <div className="subhead">Desktop players</div>
       <Players />
       <div className="subhead">Local music</div>

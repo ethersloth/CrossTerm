@@ -27,6 +27,7 @@ network request and child process lives in `src-tauri/src/`:
 | `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
 | `ai.rs`       | Codex / Claude Code / Copilot CLIs and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
+| `spotify.rs`  | Spotify Web API: PKCE sign-in, keyring token, allow-listed calls |
 | `settings.rs` | `settings.json` in the config dir; API key in the OS keyring |
 
 ## Features
@@ -96,6 +97,15 @@ network request and child process lives in `src-tauri/src/`:
   `.env`, keys and `known_hosts` never get completions.
 - **Media**: play/pause/next for desktop players over MPRIS (Spotify, browsers,
   …) and a local music player with a spectrum visualiser.
+- **Spotify** (Media tab): now playing, play/pause/next/previous, shuffle,
+  repeat, seek, volume and device choice for any of your Spotify devices, plus
+  your playlists, liked songs, recently played and search. Each user registers
+  a free Spotify developer app and pastes its Client ID (Spotify limits
+  development-mode apps to five accounts and playback control to Premium, so
+  CrossTerm cannot ship a shared one). Sign-in is the PKCE flow in the browser,
+  back to `http://127.0.0.1:43821/callback`; the refresh token is kept in the
+  OS keyring and never reaches the webview, which may only make the read and
+  playback calls listed in `spotify.rs` (nothing that edits your library).
 - **Session logging** per profile to the log folder (files are mode 0600).
 - **ZModem**: `sz` on the remote saves into the download folder; `rz` on the
   remote asks which files to send. A stalled transfer ends after 15 s of silence.

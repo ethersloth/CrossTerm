@@ -102,7 +102,7 @@ fn answer_server_request(method: &str, params: &Value) -> Value {
     }
 }
 
-fn open_url(url: &str) -> bool {
+pub(crate) fn open_url(url: &str) -> bool {
     #[cfg(target_os = "linux")]
     let mut c = Command::new("xdg-open");
     #[cfg(target_os = "macos")]

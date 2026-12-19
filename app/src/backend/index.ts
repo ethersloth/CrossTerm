@@ -175,6 +175,13 @@ export interface MediaPlayer {
   lengthUs: number;
   positionUs: number;
 }
+export interface SpotifyStatus {
+  clientId: string;
+  redirectUri: string;
+  connected: boolean;
+  user: string;
+  remembered: boolean;
+}
 export interface Track {
   path: string;
   name: string;
@@ -322,6 +329,20 @@ export const backend = {
   mediaPlayers: () => invoke<MediaPlayer[]>('ct_media_players'),
   mediaControl: (bus: string, action: string) => invoke<void>('ct_media_control', { bus, action }),
   mediaScan: (dir?: string) => invoke<Track[]>('ct_media_scan', { dir: dir ?? null }),
+  spotifyStatus: () => invoke<SpotifyStatus>('ct_spotify_status'),
+  spotifySetClient: (clientId: string) => invoke<SpotifyStatus>('ct_spotify_set_client', { clientId }),
+  spotifyLogin: () => invoke<SpotifyStatus>('ct_spotify_login'),
+  spotifyLoginCancel: () => invoke<void>('ct_spotify_login_cancel'),
+  spotifyLogout: () => invoke<SpotifyStatus>('ct_spotify_logout'),
+  spotifyOpenDashboard: () => invoke<void>('ct_spotify_open_dashboard'),
+  /** A Web API call by method and path (e.g. GET /me/player); the backend holds the token. */
+  spotifyCall: <T = unknown>(method: 'GET' | 'PUT' | 'POST', path: string, query?: Record<string, string | number | boolean>, body?: unknown) =>
+    invoke<T>('ct_spotify_call', {
+      method,
+      path,
+      query: query ? Object.entries(query).map(([k, v]) => [k, String(v)]) : null,
+      body: body ?? null,
+    }),
 };
 
 export type Backend = typeof backend;
