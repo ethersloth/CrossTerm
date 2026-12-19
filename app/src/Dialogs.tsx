@@ -713,7 +713,7 @@ export function Dialogs() {
   if (d.kind === 'ai') return <AiDialog />;
   if (d.kind === 'appearance') return <AppearanceDialog section={d.section} />;
   // Nothing to export yet (a new install): start where the user is headed.
-  if (d.kind === 'profiles-io') return <ProfilesIoDialog initialTab={d.tab ?? (getState().profiles.length ? 'export' : 'import')} />;
+  if (d.kind === 'profiles-io') return <ProfilesIoDialog initialTab={d.tab} />;
   return <ImportDialog />;
 }
 
@@ -727,8 +727,17 @@ function FollowToggle() {
  * Moving profiles between devices (PC ⇄ phone). Profiles hold no passwords,
  * so an export carries names, addresses, users, key paths and saved commands.
  */
-function ProfilesIoDialog({ initialTab }: { initialTab: 'export' | 'import' }) {
-  const [tab, setTab] = useState(initialTab);
+type IoTab = 'export' | 'import' | 'keys';
+function ProfilesIoDialog({ initialTab }: { initialTab?: IoTab }) {
+  const [tab, setTab] = useState<IoTab>(initialTab ?? (getState().profiles.length ? 'export' : 'import'));
+  const [missing, setMissing] = useState(0);
+  // Missing keys are the usual reason an imported profile cannot log in: open there.
+  useEffect(() => {
+    backend.keysMissing().then((l) => {
+      setMissing(l.length);
+      if (l.length && !initialTab) setTab('keys');
+    }).catch(() => {});
+  }, []);
   return (
     <Modal
       title="Import / export profiles"
@@ -744,8 +753,9 @@ function ProfilesIoDialog({ initialTab }: { initialTab: 'export' | 'import' }) {
       <div className="seg" role="tablist">
         <button role="tab" aria-selected={tab === 'export'} className={tab === 'export' ? 'on' : ''} onClick={() => setTab('export')}>Export</button>
         <button role="tab" aria-selected={tab === 'import'} className={tab === 'import' ? 'on' : ''} onClick={() => setTab('import')}>Import</button>
+        <button role="tab" aria-selected={tab === 'keys'} className={tab === 'keys' ? 'on' : ''} onClick={() => setTab('keys')}>Keys{missing ? ` (${missing} missing)` : ''}</button>
       </div>
-      {tab === 'export' ? <ExportProfiles /> : <ImportProfiles />}
+      {tab === 'export' ? <ExportProfiles /> : tab === 'import' ? <ImportProfiles onKeysChanged={() => backend.keysMissing().then((l) => setMissing(l.length)).catch(() => {})} /> : <MissingKeys tick={0} onChange={setMissing} />}
     </Modal>
   );
 }
@@ -792,7 +802,7 @@ function ExportProfiles() {
   return (
     <div className="pio">
       <div className="field-note">
-        No passwords are included (CrossTerm never stores them). Key files are not copied, only their paths: copy the key files over separately, then add them on the other device under Import → Keys this device needs.
+        No passwords are included (CrossTerm never stores them). Key files are not copied, only their paths: copy the key files over separately, then add them on the other device in the Keys tab.
       </div>
       <label className="pio-all">
         <input type="checkbox" checked={all} onChange={() => setPicked(all ? new Set() : new Set(profiles.map((p) => p.id)))} /> All profiles ({profiles.length})
@@ -819,14 +829,13 @@ function ExportProfiles() {
   );
 }
 
-function ImportProfiles() {
+function ImportProfiles({ onKeysChanged }: { onKeysChanged: () => void }) {
   const [text, setText] = useState('');
   const [from, setFrom] = useState('');
   const [mode, setMode] = useState<ImportMode>('skip');
   const [report, setReport] = useState<ProfileImportReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState(false);
-  const [keysTick, setKeysTick] = useState(0);
 
   useEffect(() => {
     setDone(false);
@@ -848,7 +857,7 @@ function ImportProfiles() {
       setReport(r);
       setDone(true);
       await reloadProfiles();
-      setKeysTick((k) => k + 1);
+      onKeysChanged();
       notify(`Imported ${r.added.length + r.replaced.length} profile(s)`, 'info');
     } catch (e) {
       setErr(errText(e));
@@ -886,7 +895,6 @@ function ImportProfiles() {
       <div className="pio-actions">
         {done ? <span className="note ok">Done. The previous list is kept as profiles.json.bak.</span> : <button className="btn primary" disabled={!n} onClick={run}>Import {n}</button>}
       </div>
-      <MissingKeys tick={keysTick} />
     </div>
   );
 }
@@ -894,31 +902,32 @@ function ImportProfiles() {
 /** Keys saved profiles point at that are not on this device. Exports never
  * carry private keys, so each one is picked here from wherever the user
  * copied it (Download, a USB stick…) and stored in this device's ~/.ssh. */
-function MissingKeys({ tick }: { tick: number }) {
+function MissingKeys({ tick, onChange }: { tick: number; onChange: (missing: number) => void }) {
   const [list, setList] = useState<{ name: string; profiles: string[] }[]>([]);
   const [err, setErr] = useState<string | null>(null);
-  const refresh = () => backend.keysMissing().then(setList).catch(() => setList([]));
+  const refresh = () => backend.keysMissing().then((l) => { setList(l); onChange(l.length); }).catch(() => setList([]));
   useEffect(() => { refresh(); }, [tick]);
-  const pick = (name: string) => (e: React.ChangeEvent<HTMLInputElement>) => {
+  // name: the file name profiles expect; null keeps the picked file's own name.
+  const pick = (name: string | null) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = '';
     if (!f) return;
     if (f.size > 64 * 1024) return setErr('That file is too large to be an SSH key.');
     f.text()
-      .then((t) => backend.keysAdd(name, t))
+      .then((t) => backend.keysAdd(name ?? f.name, t))
       .then(async (r) => {
         setErr(null);
-        notify(`Saved ${r.path}; ${r.relinked.length} profile(s) now use it`, 'info');
+        notify(r.relinked.length ? `Saved ${r.path}; ${r.relinked.length} profile(s) now use it` : `Saved ${r.path}`, 'info');
         await reloadProfiles();
         refresh();
       })
       .catch((x) => setErr(`${name}: ${errText(x)}`));
   };
-  if (!list.length) return null;
   return (
     <div className="pio-keys">
       <div className="subhead">Keys this device needs ({list.length})</div>
-      <div className="field-note">Exports never include private keys. Copy each key file to this device, then choose it here; it is stored in CrossTerm's own ~/.ssh, readable only by CrossTerm.</div>
+      <div className="field-note">Exports never include private keys. Copy each key file to this device, then choose it here; it is stored in CrossTerm's own ~/.ssh, readable only by CrossTerm. Profiles without a key use id_ed25519, id_ecdsa or id_rsa from there.</div>
+      {list.length === 0 && <div className="field-note">Every key your profiles name is on this device.</div>}
       <ul className="import-list warn">
         {list.map((k) => (
           <li key={k.name} className="pio-key">
@@ -927,6 +936,9 @@ function MissingKeys({ tick }: { tick: number }) {
           </li>
         ))}
       </ul>
+      <div className="pio-actions">
+        <label className="btn tiny file-btn">Add another key file…<input type="file" onChange={pick(null)} /></label>
+      </div>
       {err && <div className="note bad">{err}</div>}
     </div>
   );

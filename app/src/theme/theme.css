@@ -481,7 +481,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--panel-raised);
   box-shadow: 0 0 16px var(--frame-glow);
   font-size: 13px;
-  z-index: 40;
+  z-index: 60; /* above dialogs, so their results are visible */
   cursor: pointer;
 }
 .notice.error { border-color: var(--bad); color: var(--notice-ink, #ffd6dd); }

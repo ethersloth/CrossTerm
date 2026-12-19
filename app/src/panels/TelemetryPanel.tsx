@@ -129,7 +129,7 @@ export function TelemetryPanel() {
     <div className="panel" style={{ flex: 'none' }}>
       <div className="panel-head">
         <span className="panel-title">
-          Device Metrics <span className="sub">— {snap?.hostname ?? '…'}</span>
+          Device Metrics{(snap ? snap.hostname : '…') && <span className="sub"> — {snap ? snap.hostname : '…'}</span>}
         </span>
         <span className="spacer" />
         <IconBars width={18} height={18} style={{ color: 'var(--good)' }} />
@@ -147,7 +147,7 @@ export function TelemetryPanel() {
               <span className="v">{uptime(snap.uptimeSec)}</span>
               <span />
               <span className="k">Kernel</span>
-              <span className="v" title={snap.kernel}>{snap.kernel.split('.').slice(0, 3).join('.')} · {snap.arch}</span>
+              <span className="v" title={snap.kernel}>{[snap.kernel.split('-')[0], snap.arch].filter(Boolean).join(' · ')}</span>
               <span />
               <span className="k">Load</span>
               <span className="v">{snap.load.map((l) => l.toFixed(2)).join('  ')}</span>
@@ -163,11 +163,11 @@ export function TelemetryPanel() {
 
             <div className="metric">
               <div className="metric-head">
-                <span className="k" title={snap.cpuModel}>CPU · {snap.cpu?.cores.length ?? '?'} threads</span>
-                <span className="v">{snap.cpu ? `${snap.cpu.total.toFixed(0)}%` : '—'}</span>
+                <span className="k" title={snap.cpuModel}>CPU · {snap.cpu?.cores.length || snap.threads || '?'} threads</span>
+                <span className="v" title={snap.cpu ? undefined : 'This system does not let apps read CPU usage'}>{snap.cpu ? `${snap.cpu.total.toFixed(0)}%` : 'n/a'}</span>
               </div>
-              <Segs pct={snap.cpu?.total ?? 0} />
-              <Spark values={hist.current.cpu} max={Math.max(10, ...hist.current.cpu)} color="var(--chart-cpu)" />
+              {snap.cpu && <Segs pct={snap.cpu.total} />}
+              {snap.cpu && <Spark values={hist.current.cpu} max={Math.max(10, ...hist.current.cpu)} color="var(--chart-cpu)" />}
             </div>
 
             <div className="metric">
@@ -181,7 +181,7 @@ export function TelemetryPanel() {
 
             <div className="metric">
               <div className="metric-head">
-                <span className="k">Rootfs (/)</span>
+                <span className="k">{snap.diskLabel === '/' || !snap.diskLabel ? 'Rootfs (/)' : snap.diskLabel}</span>
                 <span className="v">{diskPct.toFixed(0)}%</span>
               </div>
               <Segs pct={diskPct} />
@@ -191,9 +191,9 @@ export function TelemetryPanel() {
             <div className="metric">
               <div className="metric-head">
                 <span className="k">Net (rx / tx)</span>
-                <span className="v">{rate(net.rx)} / {rate(net.tx)}</span>
+                <span className="v" title={snap.net.length ? undefined : 'This system does not let apps read network counters'}>{snap.net.length ? `${rate(net.rx)} / ${rate(net.tx)}` : 'n/a'}</span>
               </div>
-              <Spark values={hist.current.rx.map((v, i) => v + (hist.current.tx[i] ?? 0))} color="var(--chart-net)" />
+              {snap.net.length > 0 && <Spark values={hist.current.rx.map((v, i) => v + (hist.current.tx[i] ?? 0))} color="var(--chart-net)" />}
               <div className="net-rows">
                 {ifaces.slice(0, 4).map((n) => (
                   <FragmentRow key={n.name} name={n.name} addr={n.addrs[0]?.split('/')[0] ?? '—'} up={n.state === 'up'} />

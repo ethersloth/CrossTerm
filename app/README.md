@@ -53,8 +53,8 @@ button in the Connections panel: **Export** saves a `crossterm-profiles-*.json`
 one back with a preview first. Profiles you already have are kept, replaced or
 added as copies (your choice). No passwords are involved, since CrossTerm never
 stores them. Exports never carry private keys: copy each key file to the other
-device yourself (USB, a cable, a file share), then pick it under **Import →
-Keys this device needs**, which lists every key a saved profile points at that
+device yourself (USB, a cable, a file share), then pick it in the **Keys**
+tab, which lists every key a saved profile points at that
 is missing here. CrossTerm stores it as `~/.ssh/<name>` in its own folder (mode
 0600, never replacing a different key of the same name) and repoints those
 profiles. On Android the profile editor's **Choose key…** does the same for one

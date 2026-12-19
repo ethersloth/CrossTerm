@@ -588,7 +588,7 @@ fn localise_key(p: &mut Profile, home: Option<&Path>) -> Option<String> {
         p.ssh.identity_file = format!("~/.ssh/{name}");
         return Some(format!("{}: key {f} is not here; using ~/.ssh/{name} instead", p.name));
     }
-    Some(format!("{}: key file {f} is not on this device; add it under Keys this device needs below", p.name))
+    Some(format!("{}: key file {f} is not on this device; add it in the Keys tab", p.name))
 }
 
 fn expand_key(f: &str, home: Option<&Path>) -> PathBuf {

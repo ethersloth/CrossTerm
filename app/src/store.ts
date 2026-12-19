@@ -81,7 +81,7 @@ export type Dialog =
   | { kind: 'profile'; profile: Profile }
   | { kind: 'settings' }
   | { kind: 'import' }
-  | { kind: 'profiles-io'; tab?: 'export' | 'import' }
+  | { kind: 'profiles-io'; tab?: 'export' | 'import' | 'keys' }
   | { kind: 'ai' }
   | { kind: 'appearance'; section?: string }
   | null;

@@ -48,8 +48,12 @@ pub struct SysSnapshot {
     load: [f64; 3],
     cpu: Option<Cpu>,
     cpu_model: String,
+    /// Logical CPUs, known even where usage is not (Android blocks /proc/stat).
+    threads: u32,
     mem: Mem,
     disk: Disk,
+    /// What `disk` measures: "/" or, on Android, the app's storage.
+    disk_label: String,
     net: Vec<NetIface>,
     temp_c: Option<f32>,
 }
@@ -179,14 +183,9 @@ fn now_ms() -> f64 {
 // ---------- local ----------
 
 #[cfg(unix)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn disk_root() -> Disk {
-    let path = std::ffi::CString::new("/").unwrap();
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut s) } != 0 {
-        return Disk::default();
-    }
-    let f = s.f_frsize as u64;
-    Disk { total: s.f_blocks as u64 * f, avail: s.f_bavail as u64 * f }
+    disk_of(std::path::Path::new("/"))
 }
 #[cfg(not(unix))]
 fn disk_root() -> Disk {
@@ -254,26 +253,112 @@ fn local_temps() -> Vec<(String, f32)> {
         .unwrap_or_default()
 }
 
+/// What uname(2) says: (nodename, release). Works where /proc/sys is blocked.
+#[cfg(unix)]
+fn uname() -> (String, String) {
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut u) } != 0 {
+        return (String::new(), String::new());
+    }
+    let s = |f: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(f.as_ptr()) }.to_string_lossy().into_owned();
+    (s(&u.nodename), s(&u.release))
+}
+#[cfg(not(unix))]
+fn uname() -> (String, String) {
+    (String::new(), String::new())
+}
+
+/// Uptime and load from sysinfo(2), for when /proc/uptime and /proc/loadavg
+/// are not readable (Android apps).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn sysinfo() -> Option<(u64, [f64; 3])> {
+    let mut i: libc::sysinfo = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sysinfo(&mut i) } != 0 {
+        return None;
+    }
+    let l = |v: libc::c_ulong| v as f64 / 65536.0;
+    Some((i.uptime as u64, [l(i.loads[0]), l(i.loads[1]), l(i.loads[2])]))
+}
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn sysinfo() -> Option<(u64, [f64; 3])> {
+    None
+}
+
+/// The device's name as people know it: on Android the model (e.g. SM-T738U),
+/// since the kernel hostname there is just "localhost".
+fn device_name() -> String {
+    #[cfg(target_os = "android")]
+    {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return NAME
+            .get_or_init(|| {
+                let prop = |k: &str| {
+                    std::process::Command::new("/system/bin/getprop").arg(k).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+                };
+                let model = prop("ro.product.model");
+                if model.is_empty() { uname().0 } else { model }
+            })
+            .clone();
+    }
+    #[allow(unreachable_code)]
+    {
+        let h = hostname();
+        if h.is_empty() { uname().0 } else { h }
+    }
+}
+
+#[cfg(unix)]
+fn disk_of(path: &std::path::Path) -> Disk {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return Disk::default() };
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return Disk::default();
+    }
+    let f = s.f_frsize as u64;
+    Disk { total: s.f_blocks as u64 * f, avail: s.f_bavail as u64 * f }
+}
+
+/// Root filesystem, or on Android the storage the app and user files live on
+/// (Android's / is the read-only system image and always shows full).
+fn local_disk() -> (Disk, String) {
+    #[cfg(target_os = "android")]
+    if let Some(h) = crate::home_dir() {
+        return (disk_of(&h), "Storage".into());
+    }
+    (disk_root(), "/".into())
+}
+
 #[tauri::command]
 pub fn ct_sys(st: State<AppState>) -> SysSnapshot {
-    let model = read_trim("/proc/cpuinfo")
+    let cpuinfo = read_trim("/proc/cpuinfo");
+    let model = cpuinfo
         .lines()
-        .find(|l| l.starts_with("model name"))
+        .find(|l| l.starts_with("model name") || l.starts_with("Hardware"))
         .and_then(|l| l.split_once(':'))
         .map(|(_, v)| v.trim().to_string())
         .unwrap_or_default();
+    let (uptime_txt, load_txt) = (read_trim("/proc/uptime"), read_trim("/proc/loadavg"));
+    let si = if uptime_txt.is_empty() || load_txt.is_empty() { sysinfo() } else { None };
+    let mut kernel = read_trim("/proc/sys/kernel/osrelease");
+    if kernel.is_empty() {
+        kernel = uname().1;
+    }
+    let (disk, disk_label) = local_disk();
     SysSnapshot {
         ts: now_ms(),
         source: "local".into(),
-        hostname: hostname(),
-        kernel: read_trim("/proc/sys/kernel/osrelease"),
+        hostname: device_name(),
+        kernel,
         arch: std::env::consts::ARCH.into(),
-        uptime_sec: parse_uptime(&read_trim("/proc/uptime")),
-        load: parse_load(&read_trim("/proc/loadavg")),
+        uptime_sec: if uptime_txt.is_empty() { si.map(|s| s.0).unwrap_or(0) } else { parse_uptime(&uptime_txt) },
+        load: if load_txt.is_empty() { si.map(|s| s.1).unwrap_or([0.0; 3]) } else { parse_load(&load_txt) },
         cpu: cpu_pct(&st, "local", parse_stat(&read_trim("/proc/stat"))),
         cpu_model: model,
+        threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
         mem: parse_meminfo(&read_trim("/proc/meminfo")),
-        disk: disk_root(),
+        disk,
+        disk_label,
         net: parse_netdev(&read_trim("/proc/net/dev"), &local_states(), &local_ipv4()),
         temp_c: pick_temp(&local_temps()),
     }
@@ -338,8 +423,10 @@ pub async fn ct_remote_sys(app: tauri::AppHandle, target: String) -> Res<SysSnap
             load: parse_load(part(2)),
             cpu: cpu_pct(&st, &format!("remote:{target}"), parse_stat(part(0))),
             cpu_model: model,
+            threads: parse_stat(part(0)).len().saturating_sub(1) as u32,
             mem: parse_meminfo(part(1)),
             disk: parse_df(part(5)),
+            disk_label: "/".into(),
             net: parse_netdev(part(4), &states, &parse_ip_addr(part(8))),
             temp_c: pick_temp(&temps),
         })

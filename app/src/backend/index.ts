@@ -142,8 +142,10 @@ export interface SysSnapshot {
   load: number[];
   cpu: { total: number; cores: number[] } | null;
   cpuModel: string;
+  threads: number;
   mem: { total: number; available: number; swapTotal: number; swapFree: number };
   disk: { total: number; avail: number };
+  diskLabel: string;
   net: NetIface[];
   tempC: number | null;
 }

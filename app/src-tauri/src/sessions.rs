@@ -80,6 +80,16 @@ fn expand_home(p: &str) -> String {
     }
 }
 
+/// A profile's key file that is not on this device makes OpenSSH skip it and
+/// fail with a bare "Permission denied (publickey)"; say what is wrong instead.
+fn missing_key(cfg: &SshCfg) -> Res<()> {
+    if cfg.identity_file.is_empty() || Path::new(&expand_home(&cfg.identity_file)).is_file() {
+        return Ok(());
+    }
+    let name = Path::new(&cfg.identity_file).file_name().and_then(|n| n.to_str()).unwrap_or(&cfg.identity_file);
+    Err(format!("Key {name} is not on this device. Add it under Connections ⇅ → Keys."))
+}
+
 /// OpenSSH argv for a profile. `interactive` sessions own the shared master
 /// connection; others reuse it and never prompt.
 pub fn ssh_args(cfg: &SshCfg, control: &Path, interactive: bool) -> Res<Vec<String>> {
@@ -473,6 +483,7 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
                 Some(p) => (p.ssh.clone(), p.name.clone()),
                 None => ssh_for(&st, &format!("alias:{}", req.target))?,
             };
+            missing_key(&cfg)?;
             let mut c = CommandBuilder::new(crate::platform::ssh_program());
             c.args(ssh_args(&cfg, &st.control_dir, true)?);
             if let Some(h) = crate::home_dir() {
@@ -706,5 +717,10 @@ mod tests {
         assert!(a.contains(&"BatchMode=yes".to_string()));
         let bad = SshCfg { host: "-oProxyCommand=x".into(), ..Default::default() };
         assert!(ssh_args(&bad, Path::new("/run/x"), true).is_err());
+        let mut gone = cfg.clone();
+        gone.identity_file = "/nonexistent/ct-test/.ssh/work_key".into();
+        assert!(missing_key(&gone).unwrap_err().contains("work_key"));
+        gone.identity_file.clear();
+        assert!(missing_key(&gone).is_ok());
     }
 }
