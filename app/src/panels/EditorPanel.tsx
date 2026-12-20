@@ -11,6 +11,7 @@ import {
 } from '../session';
 import { openMenu, type MenuItem } from '../ui/ContextMenu';
 import { chooseProjectFolder } from './Sidebar';
+import { IS_ANDROID } from '../term/manager';
 import { IconFile, IconFolder, IconNetwork, IconSerial, IconTerminal } from '../ui/icons';
 
 import { allThemes, isThemeId, monacoTheme, onThemesChanged } from '../theme/themes';
@@ -121,7 +122,7 @@ function Review() {
     <div className="review">
       <div className={`review-head ${f.remote ? 'sess-mark' : ''}`} style={sessStyle(colour)}>
         <span>AI-proposed change to {review.source === 'selection' ? 'the selected code in ' : ''}</span>
-        {f.remote ? <span className="sess-label">{f.remote.label}</span> : <span className="chip accent">This computer</span>}
+        {f.remote ? <span className="sess-label">{f.remote.label}</span> : <span className="chip accent">{IS_ANDROID ? 'This device' : 'This computer'}</span>}
         <b>{f.path}</b>
         {f.remote && <span className="muted">{f.remote.host}</span>}
         <span className="spacer" />
@@ -571,7 +572,7 @@ function Crumbs({ f }: { f: OpenFile }) {
       {f.remote ? (
         <span className="sess-chip"><b>{f.remote.label}</b> {f.remote.host}</span>
       ) : (
-        <span className="chip accent">This computer</span>
+        <span className="chip accent">{IS_ANDROID ? 'This device' : 'This computer'}</span>
       )}
       <span className="path">{f.path.split('/').filter(Boolean).join('  /  ')}</span>
       {f.readOnly && <span className="chip">READ-ONLY</span>}

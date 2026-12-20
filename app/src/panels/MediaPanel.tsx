@@ -288,7 +288,7 @@ function LocalMusic() {
         <div className="tree-toolbar music-bar">
           {smb?.source && (
             <span className="seg small music-src">
-              <button className={onNas ? '' : 'on'} onClick={() => onNas && useLocal()}>This computer</button>
+              <button className={onNas ? '' : 'on'} onClick={() => onNas && useLocal()}>{IS_ANDROID ? 'This device' : 'This computer'}</button>
               <button className={onNas ? 'on' : ''} onClick={() => !onNas && useNas()}>NAS</button>
             </span>
           )}
