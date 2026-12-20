@@ -61,7 +61,7 @@ function CompactBar() {
   const colour = useSessColour(session ?? null);
   return (
     <header className="compact-bar">
-      <span className="brand">CROSSTERM</span>
+      <span className="brand"><img src="/icon-128.png" alt="" />CROSSTERM</span>
       <span className={`target-pill ${session ? 'sess-mark' : ''}`} style={sessStyle(colour)} title="The terminal commands go to">
         <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} /> <span className="sess-label">{session ? tabTitle(session) : 'No session'}</span>
       </span>

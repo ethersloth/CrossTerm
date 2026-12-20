@@ -1023,6 +1023,8 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .compact { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .compact-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--frame-dim); background: var(--panel); }
 .compact-bar .brand { font-family: var(--font-display, inherit); font-weight: 800; letter-spacing: .08em; color: var(--accent); font-size: 14px; }
+.compact-bar .brand { gap: 8px; }
+.compact-bar .brand img { width: 30px; height: 30px; box-shadow: none; }
 .compact-bar .target-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .compact-bar .spacer { flex: 1; }
 .compact-body { flex: 1; min-height: 0; display: flex; padding: 6px; }
