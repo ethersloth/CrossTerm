@@ -216,7 +216,7 @@ function Notice() {
 function RightTabs() {
   const tab = useStore((s) => s.rightTab);
   return (
-    <div className="panel" style={{ flex: 1 }}>
+    <div className="panel right-tabs">
       <div className="panel-head tabs-head">
         <button className={`ptab ${tab === 'assistant' ? 'on' : ''}`} onClick={() => setState({ rightTab: 'assistant' })}><IconSpark width={15} height={15} /> AI Assistant</button>
         <button className={`ptab ${tab === 'media' ? 'on' : ''}`} onClick={() => setState({ rightTab: 'media' })}>♪ Media</button>

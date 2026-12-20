@@ -126,7 +126,7 @@ export function TelemetryPanel() {
   const stale = snap && Date.now() - snap.ts > INTERVAL * 4;
 
   return (
-    <div className="panel" style={{ flex: 'none' }}>
+    <div className="panel telemetry">
       <div className="panel-head">
         <span className="panel-title">
           Device Metrics{(snap ? snap.hostname : '…') && <span className="sub"> — {snap ? snap.hostname : '…'}</span>}
@@ -134,7 +134,7 @@ export function TelemetryPanel() {
         <span className="spacer" />
         <IconBars width={18} height={18} style={{ color: 'var(--good)' }} />
       </div>
-      <div className="panel-body" style={{ overflow: 'hidden' }}>
+      <div className="panel-body">
         {err && <div className="note">Telemetry unavailable: {err}</div>}
         {!snap && !err && <div className="note">Reading {sourceKey === 'local' ? 'this workstation' : session?.label}…</div>}
         {snap && (
