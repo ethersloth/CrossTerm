@@ -66,7 +66,7 @@ function CompactBar() {
         <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} /> <span className="sess-label">{session ? tabTitle(session) : 'No session'}</span>
       </span>
       <span className="spacer" />
-      <button className="iconbtn" title="Network diagnostics" onClick={() => setState({ dialog: { kind: 'diag' } })}><IconPulse /></button>
+      <button className="iconbtn" title="Network: diagnostics and VPN" onClick={() => setState({ dialog: { kind: 'diag' } })}><IconPulse /></button>
       <button className="iconbtn" title="Appearance" onClick={() => setState({ dialog: { kind: 'appearance' } })}><IconPalette /></button>
       <button className="iconbtn" title="Settings" onClick={() => setState({ dialog: { kind: 'settings' } })}><IconGear /></button>
     </header>

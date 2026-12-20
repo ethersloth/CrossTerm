@@ -1074,3 +1074,16 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
   .modal .seg button { flex: 1 1 auto; border-bottom: 1px solid var(--frame-dim); margin-bottom: -1px; }
   .modal .seg button + button { border-left: 1px solid var(--frame-dim); }
 }
+
+/* VPN tab */
+.vpn { display: flex; flex-direction: column; gap: 10px; min-height: 260px; }
+.vpn-list { display: flex; flex-direction: column; gap: 4px; }
+.vpn-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--frame-dim); border-radius: var(--radius); }
+.vpn-row.on { border-color: var(--good); }
+.vpn-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.vpn-state { padding: 6px 10px; border-left: 3px solid var(--frame-dim); background: var(--panel-2, transparent); font-size: 12.5px; }
+.vpn-state.connected { border-left-color: var(--good); }
+.vpn-state.connecting { border-left-color: var(--warn); }
+.vpn-state.error { border-left-color: var(--bad); color: var(--bad); }
+.vpn-creds { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--frame-dim); border-radius: var(--radius); max-width: 420px; }
+.err-text { color: var(--bad); font-size: 12.5px; }

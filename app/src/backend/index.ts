@@ -122,6 +122,29 @@ export interface RemoteStat {
 export type RemoteOp = 'mkdir' | 'touch' | 'rename' | 'delete';
 export type DiagKind = 'ping' | 'trace' | 'dns' | 'port' | 'ifaces';
 
+export interface VpnEntry {
+  id: string;
+  name: string;
+  source: 'crossterm' | 'networkmanager';
+  active: boolean;
+  needsAuth: boolean;
+  needsKeyPass: boolean;
+  user: string;
+  hasPassword: boolean;
+}
+export interface VpnListing {
+  profiles: VpnEntry[];
+  method: 'android' | 'nm' | 'system' | 'none';
+  note: string;
+}
+export interface VpnStatus {
+  state: string;
+  detail: string;
+  profile: string;
+  ip: string;
+  log: string[];
+}
+
 export interface RemoteListing {
   dir: string;
   entries: FsEntry[];
@@ -345,6 +368,12 @@ export const backend = {
   onXfer: (sid: string, cb: (e: XferEvent) => void) => sub<XferEvent>(`xfer-${sid}`, cb),
   diagStart: (id: string, kind: DiagKind, opts: { host: string; port?: number; count?: number; maxHops?: number }) => invoke<void>('ct_diag_start', { id, kind, opts }),
   diagStop: (id: string) => invoke<void>('ct_diag_stop', { id }),
+  vpnList: () => invoke<VpnListing>('ct_vpn_list'),
+  vpnImport: (name: string, text: string) => invoke<VpnEntry>('ct_vpn_import', { name, text }),
+  vpnDelete: (id: string) => invoke<void>('ct_vpn_delete', { id }),
+  vpnConnect: (id: string, creds: { user: string; password: string; keyPass: string; remember: boolean }) => invoke<void>('ct_vpn_connect', { id, creds }),
+  vpnDisconnect: (id: string) => invoke<void>('ct_vpn_disconnect', { id }),
+  vpnStatus: () => invoke<VpnStatus>('ct_vpn_status'),
   onDiag: (id: string, cb: (e: { line: string | null; done: boolean }) => void) => sub<{ line: string | null; done: boolean }>(`diag-${id}`, cb),
 
   aiProviders: () => invoke<AiProvider[]>('ct_ai_providers'),

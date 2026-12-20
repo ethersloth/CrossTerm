@@ -28,6 +28,7 @@ network request and child process lives in `src-tauri/src/`:
 | `ai.rs`       | Codex / Claude Code / Copilot CLIs, the Claude API (Anthropic SDK) and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
 | `diag.rs`     | network diagnostics: ICMP ping/traceroute, DNS, TCP port check, interfaces |
+| `vpn.rs`      | OpenVPN profiles: built-in client on Android (`CtVpnService.kt`), NetworkManager on Linux |
 | `smb.rs`      | music from an SMB share (NAS) via `smbclient` or `smb_native.rs`, local song cache |
 | `smb_native.rs` | built-in SMB2/3 client (Android, or no smbclient): share list, folder walk, file copy |
 | `secrets.rs`  | OS keyring on desktops; a 0600 file in the app's private folder on Android |
@@ -76,12 +77,13 @@ Build (needs the Android SDK and NDK r26+, JDK 17+, Rust targets
 ```sh
 export ANDROID_HOME=… NDK_HOME=…/ndk/<version>
 scripts/build-android-ssh.sh          # OpenSSH + OpenSSL into jniLibs (once per version)
+scripts/build-android-openvpn.sh      # OpenVPN 2.7 (needs the OpenSSL from the line above)
 npx tauri android build --apk --target aarch64 x86_64
 ```
 
 Release signing reads `src-tauri/gen/android/keystore.properties`
 (`storeFile`, `keyAlias`, `password`; never committed). Without it the release
-APK is unsigned. The source tarballs for the OpenSSH build go in
+APK is unsigned. The source tarballs for the OpenSSH and OpenVPN builds go in
 `../../crossterm-android-build/src` (see the script header for versions and how
 they were verified).
 
@@ -220,6 +222,17 @@ they were verified).
   unprivileged ICMP sockets (no root, no setuid tool; IP_RECVERR for the
   routers along the way); macOS and Windows run the system ping and
   traceroute / tracert. The first target is the active SSH session's host.
+- **VPN** (VPN tab of the same dialog): import OpenVPN `.ovpn` profiles
+  (certificates and keys inline) and connect or disconnect them. Android uses
+  CrossTerm's built-in OpenVPN 2.7 client: Android asks once for VPN
+  permission, then the app's VpnService owns the tunnel; user name and
+  password are asked at connect time and can be remembered in the app's
+  private storage. Directives that run scripts or write files are disabled in
+  the copy the client runs; TAP profiles are refused (Android is TUN only).
+  On Linux, profiles go through NetworkManager (`nmcli connection import`,
+  needs NetworkManager-openvpn), which also lists your existing VPN
+  connections and asks for their passwords itself; on macOS and Windows,
+  Connect hands the profile to the installed OpenVPN client.
 - **Session logging** per profile to the log folder (files are mode 0600).
 - **ZModem**: `sz` on the remote saves into the download folder; `rz` on the
   remote asks which files to send. A stalled transfer ends after 15 s of silence.

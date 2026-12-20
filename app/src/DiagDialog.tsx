@@ -1,9 +1,10 @@
-// Network diagnostics: ping, traceroute, DNS lookup, TCP port check and the
-// device's addresses. The backend streams result lines on `diag-<id>`.
+// Network dialog: diagnostics (ping, traceroute, DNS lookup, TCP port check,
+// the device's addresses; streamed by the backend on `diag-<id>`) and VPN.
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from './Dialogs';
 import { backend, type DiagKind } from './backend';
 import { activeSession, getState, setState } from './store';
+import { VpnTab } from './VpnTab';
 
 const TABS: { id: DiagKind; label: string; hint: string }[] = [
   { id: 'ping', label: 'Ping', hint: 'Echo requests, one a second.' },
@@ -12,6 +13,7 @@ const TABS: { id: DiagKind; label: string; hint: string }[] = [
   { id: 'port', label: 'Port', hint: 'Whether a TCP port answers (SSH 22, HTTPS 443, SMB 445…).' },
   { id: 'ifaces', label: 'Interfaces', hint: 'This device’s network addresses.' },
 ];
+type Tab = DiagKind | 'vpn';
 
 /** The host of the active SSH session, as a sensible first target. */
 function sessionHost(): string {
@@ -22,7 +24,7 @@ function sessionHost(): string {
 }
 
 export function DiagDialog() {
-  const [kind, setKind] = useState<DiagKind>('ping');
+  const [kind, setKind] = useState<Tab>(() => (localStorage.getItem('ct2.diag.tab') === 'vpn' ? 'vpn' : 'ping'));
   const [host, setHost] = useState(() => localStorage.getItem('ct2.diag.host') || sessionHost());
   const [port, setPort] = useState(() => localStorage.getItem('ct2.diag.port') || '22');
   const [count, setCount] = useState('4');
@@ -43,8 +45,13 @@ export function DiagDialog() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines]);
 
+  const pick = (t: Tab) => {
+    setKind(t);
+    setLines([]);
+    localStorage.setItem('ct2.diag.tab', t === 'vpn' ? 'vpn' : '');
+  };
   const start = async () => {
-    if (running) return;
+    if (running || kind === 'vpn') return;
     const id = crypto.randomUUID();
     setLines([]);
     if (kind !== 'ifaces') localStorage.setItem('ct2.diag.host', host.trim());
@@ -69,16 +76,16 @@ export function DiagDialog() {
     }
   };
   const stop = () => running && backend.diagStop(running).catch(() => {});
-  const tab = TABS.find((t) => t.id === kind)!;
+  const tab = TABS.find((t) => t.id === kind);
 
   return (
     <Modal
-      title="Network diagnostics"
+      title="Network"
       wide
       className="diag"
       footer={
         <>
-          <button className="btn" disabled={!lines.length} onClick={() => navigator.clipboard.writeText(lines.join('\n')).catch(() => {})}>Copy</button>
+          <button className="btn" disabled={!lines.length || kind === 'vpn'} onClick={() => navigator.clipboard.writeText(lines.join('\n')).catch(() => {})}>Copy</button>
           <span className="spacer" />
           <button className="btn" onClick={() => setState({ dialog: null })}>Close</button>
         </>
@@ -86,9 +93,11 @@ export function DiagDialog() {
     >
       <div className="seg" role="tablist">
         {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={kind === t.id} className={kind === t.id ? 'on' : ''} disabled={!!running} onClick={() => { setKind(t.id); setLines([]); }}>{t.label}</button>
+          <button key={t.id} role="tab" aria-selected={kind === t.id} className={kind === t.id ? 'on' : ''} disabled={!!running} onClick={() => pick(t.id)}>{t.label}</button>
         ))}
+        <button role="tab" aria-selected={kind === 'vpn'} className={kind === 'vpn' ? 'on' : ''} disabled={!!running} onClick={() => pick('vpn')}>VPN</button>
       </div>
+      {kind === 'vpn' ? <VpnTab /> : (<>
       <form className="diag-row" onSubmit={(e) => { e.preventDefault(); running ? stop() : start(); }}>
         {kind !== 'ifaces' && (
           <input
@@ -111,8 +120,9 @@ export function DiagDialog() {
         )}
         <button className={`btn ${running ? '' : 'primary'}`} type="submit" disabled={!running && kind !== 'ifaces' && !host.trim()}>{running ? 'Stop' : kind === 'ifaces' ? 'Show' : 'Run'}</button>
       </form>
-      <div className="field-note">{tab.hint}</div>
+      <div className="field-note">{tab?.hint}</div>
       <pre ref={outRef} className="diag-out" aria-live="polite">{lines.length ? lines.join('\n') : running ? 'Working…' : ''}</pre>
+      </>)}
     </Modal>
   );
 }

@@ -6,6 +6,10 @@
 - New dialog (pulse button): ping, traceroute, DNS lookup, TCP port check and
   the device's addresses, on every platform. Linux and Android use
   unprivileged ICMP sockets; macOS and Windows stream the system tools.
+- VPN tab: import OpenVPN profiles, connect and disconnect. Android has a
+  built-in OpenVPN 2.7.10 client (VpnService; scripts disabled, TUN only);
+  Linux uses NetworkManager and lists its VPN connections too; macOS and
+  Windows open the profile in the installed OpenVPN client.
 
 ### Profile import / export
 - ⇅ in the Connections panel: export all or chosen profiles to a JSON file
