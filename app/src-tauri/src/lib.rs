@@ -13,6 +13,7 @@ mod secrets;
 mod sessions;
 mod settings;
 mod smb;
+mod smb_native;
 mod sounds;
 mod spotify;
 mod telemetry;

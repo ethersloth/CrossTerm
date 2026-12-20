@@ -25,10 +25,12 @@ network request and child process lives in `src-tauri/src/`:
 | `profiles.rs` | saved connections, `~/.ssh/config` hosts, serial port list, legacy import |
 | `files.rs`    | project tree, local editing, remote list/read/write, file operations, device identity checks over SSH, git |
 | `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
-| `ai.rs`       | Codex / Claude Code / Copilot CLIs and OpenAI-compatible endpoints |
+| `ai.rs`       | Codex / Claude Code / Copilot CLIs, the Claude API (Anthropic SDK) and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
-| `smb.rs`      | music from an SMB share (NAS) via `smbclient`, local song cache |
-| `spotify.rs`  | Spotify Web API: PKCE sign-in, keyring token, allow-listed calls |
+| `smb.rs`      | music from an SMB share (NAS) via `smbclient` or `smb_native.rs`, local song cache |
+| `smb_native.rs` | built-in SMB2/3 client (Android, or no smbclient): share list, folder walk, file copy |
+| `secrets.rs`  | OS keyring on desktops; a 0600 file in the app's private folder on Android |
+| `spotify.rs`  | Spotify Web API: PKCE sign-in, stored refresh token, allow-listed calls |
 | `settings.rs` | `settings.json` in the config dir; API key in the OS keyring |
 
 ## Android
@@ -189,11 +191,14 @@ they were verified).
   and the list position survive switching to the AI Assistant.
 - **Music from a NAS** (Media → Music → NAS…): server, user name, password,
   share (Find shares lists them) and an optional folder. CrossTerm lists the
-  share with Samba's `smbclient` (Fedora: `samba-client`), so nothing is
-  mounted and no root is needed; each song is copied into a 2 GB cache under
+  share with Samba's `smbclient` (Fedora: `samba-client`) when it is
+  installed and otherwise, and always on Android, with a built-in SMB2/3
+  client (signing and encryption supported), so nothing is mounted and no
+  root is needed; each song is copied into a 2 GB cache under
   the data folder as it plays, and the next one is fetched ahead. The password
-  is kept in the OS keyring and handed to smbclient in a mode-0600 credentials
-  file that is deleted straight after. Switch between This computer and NAS
+  is kept in the OS keyring (Android: CrossTerm's private storage) and handed
+  to smbclient in a mode-0600 credentials file that is deleted straight
+  after. `CT2_SMB_NATIVE=1` forces the built-in client on a desktop. Switch between This computer and NAS
   above the track list. On Windows, a `\\server\share` folder works as a
   local folder.
 - **Spotify** (Media tab): now playing, play/pause/next/previous, shuffle,
@@ -205,6 +210,9 @@ they were verified).
   back to `http://127.0.0.1:43821/callback`; the refresh token is kept in the
   OS keyring and never reaches the webview, which may only make the read and
   playback calls listed in `spotify.rs` (nothing that edits your library).
+  On Android it controls the Spotify app on the phone or tablet like any
+  other Spotify Connect device: Open Spotify app starts it so it shows up in
+  the device list.
 - **Session logging** per profile to the log folder (files are mode 0600).
 - **ZModem**: `sz` on the remote saves into the download folder; `rz` on the
   remote asks which files to send. A stalled transfer ends after 15 s of silence.

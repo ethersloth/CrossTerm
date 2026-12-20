@@ -263,7 +263,7 @@ function SettingsDialog() {
   const clearKey = async () => {
     try {
       await backend.aiSetKey('');
-      notify('API key removed from the OS keyring', 'info');
+      notify('API key removed', 'info');
       backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
     } catch (e) {
       setErr(errText(e));
@@ -343,7 +343,7 @@ function SettingsDialog() {
         <Field label="Completion model"><input value={st.completion.model} onChange={(e) => comp({ model: e.target.value.trim() })} placeholder="gpt-4.1-mini, qwen2.5-coder:7b…" spellCheck={false} /></Field>
         <Field label="Chat model" hint="Enables the API card in the assistant."><input value={st.chatModel} onChange={(e) => setSt({ ...st, chatModel: e.target.value.trim() })} spellCheck={false} /></Field>
         <Field label="Suggest as you type"><input type="checkbox" checked={st.completion.auto} onChange={(e) => comp({ auto: e.target.checked })} /></Field>
-        <Field label="API key" hint="Stored in the OS keyring, not in settings files.">
+        <Field label="API key" hint={`Stored ${IS_ANDROID ? 'in CrossTerm’s private storage' : 'in the OS keyring'}, not in settings files.`}>
           <span className="row">
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="leave empty to keep the current key" autoComplete="off" />
             <button className="btn tiny" onClick={clearKey}>Remove</button>

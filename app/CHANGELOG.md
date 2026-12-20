@@ -19,6 +19,15 @@
   still never include private keys.
 
 ### Android
+- Secrets (AI API key, NAS password, Spotify sign-in) are kept in a mode-0600
+  file in the app's private folder, since Android has no OS keyring; app
+  backups are off so they don't leave the device.
+- AI: Anthropic (Claude) API key accounts (also on desktops), through
+  Anthropic's Rust SDK; the subscription CLIs are hidden on Android.
+- Music from a NAS over a built-in SMB2/3 client (also used on desktops
+  without smbclient); the share list uses NDR32 srvsvc so Samba NASes answer.
+- Spotify: Open Spotify app button, so the device's own Spotify app can be
+  played on and controlled; desktop players (MPRIS) are hidden.
 - APK build (Android 8.0+, arm64 + x86_64) with a compact phone layout: bottom
   tabs, one panel at a time, a terminal key row (Ctrl/Esc/Tab/arrows), sized
   around the on-screen keyboard.

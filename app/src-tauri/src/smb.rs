@@ -1,6 +1,8 @@
 //! Music from an SMB share (a NAS) for the built-in player.
 //!
-//! Uses Samba's `smbclient`, so nothing is mounted and no root is needed.
+//! Uses Samba's `smbclient` where it is installed, and otherwise (always on
+//! Android) the built-in Rust client in smb_native; either way nothing is
+//! mounted and no root is needed.
 //! Scanning lists the share; playing copies the song into a local cache
 //! (seeking and the visualiser then work as for local files). Commands go to
 //! smbclient on stdin, one per line: its -c option splits on ';' even inside
@@ -61,7 +63,7 @@ fn bad_char(s: &str) -> bool {
     s.chars().any(|c| c.is_control() || c == '"')
 }
 
-fn split_host(host: &str) -> Res<(String, Option<u16>)> {
+pub(crate) fn split_host(host: &str) -> Res<(String, Option<u16>)> {
     let (h, port) = match host.rsplit_once(':') {
         Some((h, p)) => (h, Some(p.parse::<u16>().map_err(|_| "invalid port")?)),
         None => (host, None),
@@ -70,6 +72,25 @@ fn split_host(host: &str) -> Res<(String, Option<u16>)> {
         return Err("Enter the NAS name or IP address, such as nas.local or 192.168.1.20".into());
     }
     Ok((h.to_string(), port))
+}
+
+/// Use the built-in client: always on Android, elsewhere when smbclient is missing.
+fn native() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        static N: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *N.get_or_init(|| {
+            if std::env::var_os("CT2_SMB_NATIVE").is_some() {
+                return true;
+            }
+            let exe = if cfg!(windows) { "smbclient.exe" } else { "smbclient" };
+            !std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
+        })
+    }
 }
 
 fn check(s: &Source) -> Res<()> {
@@ -121,7 +142,7 @@ fn store_password(s: &Source, pw: &str) -> bool {
 /// The saved password, or an error telling the user where to enter it.
 fn need_password(s: &Source) -> Res<Option<String>> {
     match password(s) {
-        None if !s.user.is_empty() => Err("The NAS password is not saved on this computer. Open NAS… and enter it.".into()),
+        None if !s.user.is_empty() => Err("The NAS password is not saved on this device. Open NAS… and enter it.".into()),
         p => Ok(p),
     }
 }
@@ -349,6 +370,10 @@ pub async fn ct_smb_shares(source: Source, password: String) -> Res<Vec<String>>
     probe.share = "x".into();
     check(&probe)?;
     let pw = if password.is_empty() { None } else { Some(password) };
+    if native() {
+        let pw = pw.or_else(|| password_for_host(&source));
+        return crate::smb_native::shares(&source, pw.as_deref()).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let pw = pw.or_else(|| password_for_host(&source));
         run(&source, pw.as_deref(), false, None, &[], 20).map(|o| parse_shares(&o))
@@ -381,7 +406,11 @@ pub async fn ct_smb_save(st: State<'_, AppState>, source: Source, password: Stri
     let pw = if password.is_empty() { password_for_host(&source) } else { Some(password.clone()) };
     let src = source.clone();
     let pw2 = pw.clone();
-    tauri::async_runtime::spawn_blocking(move || run(&src, pw2.as_deref(), true, Some(&src.folder), &["ls".into()], 20)).await.map_err(err)??;
+    if native() {
+        crate::smb_native::check_folder(&src, pw2.as_deref()).await?;
+    } else {
+        tauri::async_runtime::spawn_blocking(move || run(&src, pw2.as_deref(), true, Some(&src.folder), &["ls".into()], 20)).await.map_err(err)??;
+    }
     let old = load(&st.config_dir).source;
     if let Some(old) = old.filter(|o| key_user(o) != key_user(&source)) {
         forget_password(&old);
@@ -415,12 +444,23 @@ pub fn ct_smb_forget(st: State<AppState>) -> Res<Status> {
 pub async fn ct_smb_scan(st: State<'_, AppState>) -> Res<Vec<crate::media::Track>> {
     let src = load(&st.config_dir).source.ok_or("No network music folder set")?;
     check(&src)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let base = src.folder.trim_matches('/').to_string();
+    let entries = if native() {
         let pw = need_password(&src)?;
-        let out = run(&src, pw.as_deref(), true, Some(&src.folder), &["recurse ON".into(), "ls".into()], 180)?;
-        let base = src.folder.trim_matches('/').to_string();
+        crate::smb_native::list_files(&src, pw.as_deref(), MAX_TRACKS).await?
+    } else {
+        let (src, base) = (src.clone(), base.clone());
+        tauri::async_runtime::spawn_blocking(move || -> Res<Vec<Entry>> {
+            let pw = need_password(&src)?;
+            let out = run(&src, pw.as_deref(), true, Some(&src.folder), &["recurse ON".into(), "ls".into()], 180)?;
+            Ok(parse_listing(&out, &base))
+        })
+        .await
+        .map_err(err)??
+    };
+    tauri::async_runtime::spawn_blocking(move || {
         let mut tracks = vec![];
-        for e in parse_listing(&out, &base).into_iter().filter(|e| is_audio(&e.path) && e.size <= FILE_MAX && !bad_char(&e.path)) {
+        for e in entries.into_iter().filter(|e| is_audio(&e.path) && e.size <= FILE_MAX && !bad_char(&e.path)) {
             if tracks.len() >= MAX_TRACKS {
                 break;
             }
@@ -459,10 +499,22 @@ pub async fn ct_smb_fetch(app: AppHandle, st: State<'_, AppState>, url: String) 
     }
     let part = dir.join(format!("{name}.{}.part", uuid::Uuid::new_v4().simple()));
     let (part2, dest2) = (part.clone(), dest.clone());
+    let fetched = if native() {
+        match need_password(&src) {
+            Ok(pw) => crate::smb_native::fetch(&src, pw.as_deref(), &path, &part, FILE_MAX).await,
+            Err(e) => Err(e),
+        }
+    } else {
+        Ok(())
+    };
+    let nat = native();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        let pw = need_password(&src)?;
-        let cmd = format!("get \"{}\" \"{}\"", path, part2.display());
-        run(&src, pw.as_deref(), true, None, &[cmd], 600)?;
+        fetched?;
+        if !nat {
+            let pw = need_password(&src)?;
+            let cmd = format!("get \"{}\" \"{}\"", path, part2.display());
+            run(&src, pw.as_deref(), true, None, &[cmd], 600)?;
+        }
         if !part2.is_file() {
             return Err("The NAS sent nothing for that song.".to_string());
         }

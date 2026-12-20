@@ -159,7 +159,7 @@ function SmbForm({ status, onSaved, onCancel }: { status: SmbStatus | null; onSa
         <button className="btn tiny primary" disabled={!src.host || !src.share || !!busy} onClick={save}>Save and scan</button>
         <button className="btn tiny" onClick={onCancel}>Cancel</button>
       </div>
-      <div className="note">Songs are copied to a local cache (up to 2 GB) as they play. The password stays in the system keyring.</div>
+      <div className="note">Songs are copied to a local cache (up to 2 GB) as they play. The password stays {IS_ANDROID ? 'in CrossTerm’s private storage' : 'in the system keyring'}.</div>
     </div>
   );
 }
@@ -272,7 +272,7 @@ function LocalMusic() {
     <div className="local-music">
       <div className="music-top">
         <div className="np">
-          <div className="np-title" title={track?.path}>{track ? track.name : onNas ? 'Music on the NAS' : 'Music on this computer'}</div>
+          <div className="np-title" title={track?.path}>{track ? track.name : onNas ? 'Music on the NAS' : IS_ANDROID ? 'Music on this device' : 'Music on this computer'}</div>
           <div className="np-sub">
             {fetching >= 0 ? 'Fetching from the NAS…' : track ? track.folder || '—' : scanning ? 'Scanning the NAS…' : onNas && scanError ? 'Could not read the NAS' : tracks?.length ? `${tracks.length} tracks` : onNas ? 'No songs found in that folder' : 'Pick a folder with audio files'}
           </div>
