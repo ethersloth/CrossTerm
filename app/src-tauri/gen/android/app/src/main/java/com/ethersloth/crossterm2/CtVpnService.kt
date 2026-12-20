@@ -186,6 +186,19 @@ class CtVpnService : VpnService() {
     if (fd != null) s.setFileDescriptorsForSend(null)
   }
 
+  /** OpenVPN's stand-in for the normal network's gateway on Android (route.c). */
+  private val ANDROID_GW = "127.100.103.119"
+
+  /** The address with its host bits cleared: VpnService.Builder rejects anything else. */
+  private fun networkOf(ip: String, len: Int): String {
+    val b = InetAddress.getByName(ip).address
+    for (i in b.indices) {
+      val keep = (len - i * 8).coerceIn(0, 8)
+      b[i] = (b[i].toInt() and (0xff shl (8 - keep)) and 0xff).toByte()
+    }
+    return InetAddress.getByAddress(b).hostAddress ?: ip
+  }
+
   private fun prefixOf(mask: String): Int =
     InetAddress.getByName(mask).address.fold(0) { n, b -> n + Integer.bitCount(b.toInt() and 0xff) }
 
@@ -267,13 +280,16 @@ class CtVpnService : VpnService() {
           addresses.add(ip to len.toInt())
         }
         "ROUTE" -> {
-          // network netmask gateway [dev iface]: "dev" means via the normal network (net_gateway)
-          val r = a[0] to prefixOf(a[1])
-          if (a.contains("dev")) excluded.add(r) else routes.add(r)
+          // network netmask gateway [dev iface]. OpenVPN adds "dev android-gw" to
+          // every route; only the pseudo gateway 127.100.103.119 (127.'d'.'g'.'w')
+          // marks a route that bypasses the VPN (net_gateway).
+          val len = prefixOf(a[1])
+          val r = networkOf(a[0], len) to len
+          if (a.getOrNull(2) == ANDROID_GW) excluded.add(r) else routes.add(r)
         }
         "ROUTE6" -> {
           val (ip, len) = a[0].split("/")
-          routes.add(ip to len.toInt())
+          routes.add(networkOf(ip, len.toInt()) to len.toInt())
         }
         "DNSSERVER", "DNS6SERVER" -> dns.add(a[0])
         "DNSDOMAIN" -> domain = a.getOrNull(0)
@@ -306,6 +322,8 @@ class CtVpnService : VpnService() {
   }
 
   private fun establish(): ParcelFileDescriptor? {
+    log("CrossTerm: routes via VPN: " + routes.joinToString { "${it.first}/${it.second}" }.ifEmpty { "none" })
+    if (excluded.isNotEmpty()) log("CrossTerm: routes around VPN: " + excluded.joinToString { "${it.first}/${it.second}" })
     val b = Builder().setSession("CrossTerm: $profile").setMtu(mtu)
     for ((ip, len) in addresses) b.addAddress(ip, len)
     for ((ip, len) in routes) {

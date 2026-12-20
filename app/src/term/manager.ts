@@ -328,6 +328,9 @@ export function ensureTerminal(s: Session) {
     clearTimeout(l.rxTimer);
   };
 
+  // Reconnect rebuilds the terminal: show it where the old one was.
+  const m = mounts.get(s.sid);
+  if (m) m.undo = attach(l, m.host);
   try {
     fit.fit();
   } catch {
@@ -350,9 +353,10 @@ export function ensureTerminal(s: Session) {
     });
 }
 
-export function mountTerminal(sid: string, host: HTMLElement) {
-  const l = live.get(sid);
-  if (!l) return () => {};
+/** Where each session's terminal is shown, so a rebuilt terminal (Reconnect) goes back there. */
+const mounts = new Map<string, { host: HTMLElement; undo: () => void }>();
+
+function attach(l: Live, host: HTMLElement) {
   host.appendChild(l.el);
   l.el.classList.remove('hidden');
   const refit = () => {
@@ -371,6 +375,17 @@ export function mountTerminal(sid: string, host: HTMLElement) {
   };
 }
 
+export function mountTerminal(sid: string, host: HTMLElement) {
+  mounts.get(sid)?.undo();
+  const l = live.get(sid);
+  const m = { host, undo: l ? attach(l, host) : () => {} };
+  mounts.set(sid, m);
+  return () => {
+    m.undo();
+    if (mounts.get(sid) === m) mounts.delete(sid);
+  };
+}
+
 export function focusTerminal(sid: string) {
   live.get(sid)?.term.focus();
 }
@@ -378,6 +393,8 @@ export function focusTerminal(sid: string) {
 
 export function closeSession(sid: string) {
   backend.close(sid).catch(() => {});
+  mounts.get(sid)?.undo();
+  mounts.delete(sid);
   live.get(sid)?.dispose();
   live.delete(sid);
   setState((s) => {
@@ -394,6 +411,7 @@ export function closeSession(sid: string) {
 export function reconnect(sid: string) {
   const s = getState().sessions.find((x) => x.sid === sid);
   if (!s) return;
+  mounts.get(sid)?.undo();
   live.get(sid)?.dispose();
   live.delete(sid);
   updateSession(sid, { state: 'connecting', error: undefined, xfer: null });
