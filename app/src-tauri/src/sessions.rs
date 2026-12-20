@@ -82,7 +82,7 @@ fn expand_home(p: &str) -> String {
 
 /// A profile's key file that is not on this device makes OpenSSH skip it and
 /// fail with a bare "Permission denied (publickey)"; say what is wrong instead.
-fn missing_key(cfg: &SshCfg) -> Res<()> {
+pub fn missing_key(cfg: &SshCfg) -> Res<()> {
     if cfg.identity_file.is_empty() || Path::new(&expand_home(&cfg.identity_file)).is_file() {
         return Ok(());
     }

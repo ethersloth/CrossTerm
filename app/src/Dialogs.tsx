@@ -253,7 +253,8 @@ function SettingsDialog() {
   const save = async () => {
     try {
       if (key.trim()) await backend.aiSetKey(key.trim());
-      const saved = await backend.saveSettings(st);
+      // The AI host is chosen in AI accounts, which can change it while this dialog is open.
+      const saved = await backend.saveSettings({ ...st, aiHost: getState().settings?.aiHost ?? null });
       setState({ settings: saved, dialog: null });
       backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
       notify('Settings saved', 'info');
@@ -322,7 +323,7 @@ function SettingsDialog() {
       <div className="subhead">AI</div>
       <div className="row" style={{ marginBottom: 8 }}>
         <button className="btn primary" onClick={() => setState({ dialog: { kind: 'ai' } })}>AI accounts…</button>
-        <span className="field-note">{IS_ANDROID ? 'Connect a Claude or OpenAI-compatible API key.' : 'Sign in to ChatGPT, Claude or Copilot, or connect an API key, in a few clicks.'}</span>
+        <span className="field-note">{IS_ANDROID ? 'Use Codex, Claude Code or Copilot on a computer you SSH into, or connect an API key.' : 'Sign in to ChatGPT, Claude or Copilot, or connect an API key, in a few clicks.'}</span>
       </div>
       <div className="form-grid">
         <Field label="Inline completion">
@@ -507,6 +508,69 @@ function CopilotCompletions({ npm }: { npm: string | null }) {
   );
 }
 
+/** Where Codex, Claude Code and Copilot run: this device or an SSH host signed in to them. */
+function AiHostPicker({ onChanged }: { onChanged: () => void }) {
+  const settings = useStore((s) => s.settings);
+  const profiles = useStore((s) => s.profiles);
+  const inventory = useStore((s) => s.inventory);
+  const providers = useStore((s) => s.providers);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const host = settings?.aiHost ?? '';
+  const sshProfiles = profiles.filter((p) => p.kind === 'ssh');
+  const aliases = (inventory?.ssh ?? []).filter((h) => !sshProfiles.some((p) => p.ssh.host === h.alias));
+  const choose = async (v: string) => {
+    setBusy(true);
+    setErr('');
+    try {
+      const saved = await backend.saveSettings({ ...getState().settings!, aiHost: v || null });
+      setState({ settings: saved });
+      // Checking the host's CLIs takes an SSH round trip.
+      const list = await backend.aiProviders();
+      setState({ providers: list });
+      onChanged();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const clis = providers.filter((p) => p.id !== 'openai');
+  return (
+    <>
+      <div className="subhead">Run Codex, Claude Code and Copilot on</div>
+      <div className="field-note">
+        {IS_ANDROID
+          ? 'They cannot run on Android itself. Pick a computer you SSH into where they are installed and signed in: your subscription there answers, with the same read-only limits.'
+          : 'This computer, or a machine you SSH into where they are installed and signed in. Answers then come from the subscription signed in there, with the same read-only limits.'}
+      </div>
+      <div className="form-grid">
+        <Field label="Run on" hint="Uses an open terminal's connection to that host when there is one; otherwise it needs a key login.">
+          <select value={host} disabled={busy} onChange={(e) => choose(e.target.value)}>
+            <option value="">{IS_ANDROID ? 'This device (API key only)' : 'This computer'}</option>
+            {sshProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {aliases.map((h) => <option key={h.alias} value={`alias:${h.alias}`}>{h.alias} (ssh config)</option>)}
+          </select>
+        </Field>
+      </div>
+      {busy && <div className="note">Checking that host…</div>}
+      {err && <div className="note bad">{err}</div>}
+      {!busy && host && (
+        // One SSH problem affects all three: say it once.
+        clis.every((p) => !p.available && p.detail === clis[0]?.detail) && clis[0]?.detail && !clis[0].detail.startsWith('not installed') ? (
+          <div className="note bad">{clis[0].detail}</div>
+        ) : (
+          <div className="note">
+            {clis.map((p) => (
+              <div key={p.id}>{p.available ? '✓' : '✗'} {p.name}: {p.available ? `ready ${p.detail}` : p.detail}</div>
+            ))}
+          </div>
+        )
+      )}
+    </>
+  );
+}
+
 function AiDialog() {
   const current = useStore((s) => s.settings);
   const [acc, setAcc] = useState<AiAccounts | null>(null);
@@ -522,6 +586,7 @@ function AiDialog() {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[PRESETS.length - 1];
+  const aiHostSet = !!current?.aiHost;
 
   const refresh = () => backend.aiAccounts().then(setAcc).catch(() => {});
   useEffect(() => {
@@ -586,15 +651,17 @@ function AiDialog() {
       wide
       footer={
         <>
-          <button className="btn tiny" onClick={refresh}>Check again</button>
+          <button className="btn tiny" onClick={() => { refresh(); backend.aiProviders().then((providers) => setState({ providers })).catch(() => {}); }}>Check again</button>
           <span className="spacer" />
           <button className="btn primary" onClick={() => setState({ dialog: null })}>Done</button>
         </>
       }
     >
+      <AiHostPicker onChanged={refresh} />
+
       {!IS_ANDROID && (
         <>
-          <div className="subhead">Use a subscription you already pay for</div>
+          <div className="subhead">Use a subscription you already pay for{aiHostSet ? ' · on this computer' : ''}</div>
           <div className="field-note">No API key needed: CrossTerm runs the provider's own app, signed in to your account, in read-only mode.</div>
           <div className="acct-grid">
             {!acc && <div className="note">Checking what is installed…</div>}
@@ -604,8 +671,8 @@ function AiDialog() {
         </>
       )}
 
-      <div className="subhead">{IS_ANDROID ? 'Use an API key' : 'Or pay per use with an API key'}</div>
-      {IS_ANDROID && <div className="field-note">Claude Code, Codex and Copilot are desktop apps and cannot run on Android; an API key works here.</div>}
+      <div className="subhead">{IS_ANDROID ? 'Or use an API key' : 'Or pay per use with an API key'}</div>
+      {IS_ANDROID && <div className="field-note">Or pay per use: an API key works on this device without another computer.</div>}
       <div className="form-grid">
         <Field label="Service" hint={p.hint}>
           <select

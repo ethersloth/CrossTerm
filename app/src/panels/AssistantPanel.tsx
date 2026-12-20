@@ -279,7 +279,7 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
 
     const rid = newSid();
     const now = new Date();
-    setMsgs((m) => [...m, { id: rid + 'q', who: 'you', text: q, at: now }, { id: rid, who: 'ai', provider: prov.name, text: '', at: now, state: 'streaming', targets }]);
+    setMsgs((m) => [...m, { id: rid + 'q', who: 'you', text: q, at: now }, { id: rid, who: 'ai', provider: prov.detail?.startsWith('on ') ? `${prov.name} ${prov.detail}` : prov.name, text: '', at: now, state: 'streaming', targets }]);
     setText('');
     setBusy(rid);
     const offData = backend.onAiData(rid, (chunk) => setMsgs((m) => m.map((x) => (x.id === rid ? { ...x, text: x.text + chunk } : x))));
@@ -353,9 +353,11 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
               {prov && usable(prov.id)
                 ? prov.id === 'openai'
                   ? `Questions go to ${prov.detail}. Only your question and the context shown above are sent; terminal output never is.`
-                  : `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
+                  : prov.detail?.startsWith('on ')
+                    ? `${prov.name} runs ${prov.detail} in read-only mode: it can look at files in your home folder there but cannot edit them or run commands. Terminal output is never sent.`
+                    : `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
                 : IS_ANDROID
-                  ? 'Add an API key in AI accounts: Claude (Anthropic) or any OpenAI-compatible service. Nothing is sent until you ask.'
+                  ? 'In AI accounts, pick a computer you SSH into to use Codex, Claude Code or Copilot there, or add an API key. Nothing is sent until you ask.'
                   : 'Pick a provider. Codex, Claude Code and Copilot use your own subscription; an API key works too. Nothing is sent until you ask.'}
               {!(prov && usable(prov.id)) && (
                 <div style={{ marginTop: 8 }}>

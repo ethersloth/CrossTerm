@@ -340,6 +340,10 @@ export function ensureTerminal(s: Session) {
     .open(s.sid, s.open, s.target, Math.max(term.cols, 20), Math.max(term.rows, 5))
     .then((o) => {
       updateSession(s.sid, { state: 'connected', logging: o.logging, label: o.label });
+      // A terminal to the AI host may have just made it reachable (login, host key).
+      if (s.remote && s.remote === getState().settings?.aiHost) {
+        backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
+      }
       if (o.logging) term.write(`\x1b[2m[logging to ${o.logging}]\x1b[0m\r\n`);
       if (s.kind === 'serial') {
         const p = sessionProfile(getState(), s);

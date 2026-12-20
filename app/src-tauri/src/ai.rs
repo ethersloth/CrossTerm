@@ -1,6 +1,8 @@
 //! AI providers. Chat runs the user's own CLI (Claude Code, Codex, Copilot) in
 //! a read-only mode, the Claude API (Anthropic's SDK), or an OpenAI-compatible
 //! HTTP endpoint (OpenAI, Ollama, LM Studio). Inline completion uses the endpoint (fast) or a CLI on demand.
+//! The CLIs can also run on another machine over SSH (Settings → aiHost), so a
+//! device that cannot run them (Android) still uses the subscription signed in there.
 //! API keys live in the secret store (OS keyring; on Android the app's
 //! private folder), never in settings files or the webview.
 
@@ -65,7 +67,7 @@ fn version_of(cmd: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Provider {
     id: &'static str,
-    name: &'static str,
+    name: String,
     detail: Option<String>,
     available: bool,
     chat: bool,
@@ -77,38 +79,64 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<AppState>();
         let s = st.settings.lock().unwrap().clone();
-        let acc = accounts();
-        let ready = |id: &str| acc.iter().find(|a| a.id == id).map(|a| (a.ready(), a.status_text())).unwrap_or((false, String::new()));
-        let (codex, claude, copilot) = (ready("codex"), ready("claude"), ready("copilot"));
+        let host = s.ai_host.clone().filter(|h| !h.is_empty());
+        // CLIs on the AI host (checked over SSH) or on this device.
+        let clis: Vec<(&'static str, &'static str, bool, String)> = match &host {
+            Some(t) => {
+                let (label, found) = match remote_clis(&st, t) {
+                    Ok(x) => x,
+                    Err(e) => (t.clone(), Err(e)),
+                };
+                [("codex", "ChatGPT Codex"), ("claude", "Claude Code"), ("copilot", "GitHub Copilot")]
+                    .into_iter()
+                    .map(|(id, name)| match &found {
+                        Ok(f) if f.iter().any(|x| x == id) => (id, name, true, format!("on {label}")),
+                        Ok(_) => (id, name, false, format!("not installed on {label}")),
+                        Err(e) => (id, name, false, e.clone()),
+                    })
+                    .collect()
+            }
+            None => {
+                let acc = accounts();
+                let ready = |id: &str| acc.iter().find(|a| a.id == id).map(|a| (a.ready(), a.status_text())).unwrap_or((false, String::new()));
+                [("codex", "ChatGPT Codex"), ("claude", "Claude Code"), ("copilot", "GitHub Copilot")]
+                    .into_iter()
+                    .map(|(id, name)| {
+                        let (ok, detail) = ready(id);
+                        (id, name, ok, detail)
+                    })
+                    .collect()
+            }
+        };
         let key = api_key().is_some();
         // The hosted APIs need a key; a local or self-hosted endpoint may not.
         let hosted = s.completion.base_url.starts_with("https://api.openai.com") || is_anthropic(&s.completion.base_url);
         let endpoint_ready = !s.completion.base_url.is_empty() && (key || !hosted);
-        let mut list = vec![
-            Provider { id: "codex", name: "ChatGPT Codex", available: codex.0, detail: Some(codex.1), chat: true, completion: true },
-            Provider { id: "claude", name: "Claude Code", available: claude.0, detail: Some(claude.1), chat: true, completion: true },
-            Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: true },
-            Provider {
-                id: "openai",
-                name: if is_anthropic(&s.completion.base_url) {
-                    "Claude API"
-                } else if endpoint_ready {
-                    "OpenAI API"
-                } else {
-                    "AI API"
-                },
-                available: endpoint_ready && !s.chat_model.is_empty(),
-                detail: Some(if endpoint_ready {
-                    format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
-                } else {
-                    "set up in AI accounts".into()
-                }),
-                chat: true,
-                completion: true,
-            },
-        ];
-        // The subscription CLIs (Codex, Claude Code, Copilot) do not run on Android.
-        if cfg!(target_os = "android") {
+        let mut list: Vec<Provider> = clis
+            .into_iter()
+            .map(|(id, name, available, detail)| Provider { id, name: name.into(), available, detail: Some(detail), chat: true, completion: true })
+            .collect();
+        list.push(Provider {
+            id: "openai",
+            name: if is_anthropic(&s.completion.base_url) {
+                "Claude API"
+            } else if endpoint_ready {
+                "OpenAI API"
+            } else {
+                "AI API"
+            }
+            .into(),
+            available: endpoint_ready && !s.chat_model.is_empty(),
+            detail: Some(if endpoint_ready {
+                format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
+            } else {
+                "set up in AI accounts".into()
+            }),
+            chat: true,
+            completion: true,
+        });
+        // The subscription CLIs do not run on Android itself; they can on an AI host.
+        if cfg!(target_os = "android") && host.is_none() {
             list.retain(|p| p.id == "openai");
         }
         list
@@ -162,31 +190,91 @@ async fn openai_chat(base: &str, model: &str, system: &str, user: &str, max_toke
         .ok_or_else(|| "response had no content".into())
 }
 
-fn cli_command(provider: &str, root: &std::path::Path, prompt: &str, for_completion: bool) -> Res<(Command, Option<String>)> {
+/// The CLI's argv and what goes to its stdin. `dir` is Codex's working folder.
+fn cli_argv(provider: &str, dir: &str, prompt: &str, for_completion: bool, max_arg: usize) -> Res<(Vec<String>, Option<String>)> {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     Ok(match provider {
         "claude" => {
-            let mut c = Command::new("claude");
             let tools = if for_completion { "" } else { "Read,Grep,Glob" };
-            c.args(["-p", "--output-format", "text", "--no-session-persistence", "--tools", tools]);
-            (c, Some(prompt.to_string()))
+            (v(&["claude", "-p", "--output-format", "text", "--no-session-persistence", "--tools", tools]), Some(prompt.to_string()))
         }
-        "codex" => {
-            let mut c = Command::new("codex");
-            c.args(["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-C"])
-                .arg(root)
-                .arg("-");
-            (c, Some(prompt.to_string()))
-        }
+        "codex" => (
+            v(&["codex", "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-C", dir, "-"]),
+            Some(prompt.to_string()),
+        ),
         "copilot" => {
-            if prompt.len() > 100_000 {
+            // Copilot takes the prompt as an argument, which has a size limit.
+            if prompt.len() > max_arg {
                 return Err("prompt too long for Copilot".into());
             }
-            let mut c = Command::new("copilot");
-            c.args(["-s", "--no-color", "--deny-tool", "shell", "--deny-tool", "write", "-p", prompt]);
-            (c, None)
+            (v(&["copilot", "-s", "--no-color", "--deny-tool", "shell", "--deny-tool", "write", "-p", prompt]), None)
         }
         other => return Err(format!("{other} is not a CLI provider")),
     })
+}
+
+/// The user's usual install folders, which a non-interactive SSH command
+/// often lacks (~/.local/bin is commonly added only by .zshrc/.bashrc).
+const REMOTE_PATH: &str = "PATH=\"$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:$PATH\"; export PATH; ";
+
+/// The AI host (an SSH target: profile id or alias:NAME), if one is set.
+fn ai_host(st: &AppState) -> Option<String> {
+    st.settings.lock().unwrap().ai_host.clone().filter(|h| !h.is_empty())
+}
+
+/// ssh running a POSIX sh script on the target. Reuses an open terminal's
+/// connection when there is one; otherwise needs key login (never prompts).
+fn ssh_script(st: &AppState, target: &str, script: &str) -> Res<(Command, String)> {
+    let (cfg, label) = crate::sessions::ssh_for(st, target)?;
+    crate::sessions::missing_key(&cfg)?;
+    let mut c = Command::new(crate::platform::ssh_program());
+    c.args(crate::sessions::ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", crate::sq(script)));
+    Ok((c, label))
+}
+
+/// The command for a CLI provider, on this device or on the AI host, plus its
+/// stdin and (for the AI host) the host's name.
+fn ai_command(st: &AppState, provider: &str, prompt: &str, for_completion: bool) -> Res<(Command, Option<String>, Option<String>)> {
+    match ai_host(st) {
+        None => {
+            let root = st.root();
+            let (argv, stdin) = cli_argv(provider, &root.display().to_string(), prompt, for_completion, 100_000)?;
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..]).current_dir(&root);
+            Ok((c, stdin, None))
+        }
+        Some(t) => {
+            // Runs in the remote home folder; quoting roughly doubles an argument.
+            let (argv, stdin) = cli_argv(provider, ".", prompt, for_completion, 50_000)?;
+            let script = format!("{REMOTE_PATH}exec {}", argv.iter().map(|a| crate::sq(a)).collect::<Vec<_>>().join(" "));
+            let (c, label) = ssh_script(st, &t, &script)?;
+            Ok((c, stdin, Some(label)))
+        }
+    }
+}
+
+/// Which CLIs the AI host has: (host name, installed ids or why it could not be checked).
+fn remote_clis(st: &AppState, target: &str) -> Res<(String, Res<Vec<String>>)> {
+    let script = format!("{REMOTE_PATH}for c in codex claude copilot; do command -v \"$c\" >/dev/null 2>&1 && echo \"$c\"; done; exit 0");
+    let (cmd, label) = ssh_script(st, target, &script)?;
+    let found = match crate::run_with_timeout(cmd, None, 15) {
+        Ok((0, out, _)) => Ok(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
+        Ok((_, _, e)) => Err(remote_error(&label, &e)),
+        Err(e) => Err(format!("{label}: {e}")),
+    };
+    Ok((label, found))
+}
+
+/// A short, actionable message for an SSH failure to the AI host.
+fn remote_error(label: &str, stderr: &str) -> String {
+    let e = stderr.trim();
+    if e.contains("Permission denied") || e.contains("Host key verification failed") || e.contains("passphrase") {
+        format!("{label}: can't log in without a prompt. Open a terminal to {label} first (it handles the login), then try again.")
+    } else if e.is_empty() {
+        format!("{label}: SSH failed")
+    } else {
+        format!("{label}: {}", e.lines().last().unwrap_or(e))
+    }
 }
 
 #[tauri::command]
@@ -219,11 +307,9 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
         });
         return Ok(());
     }
-    let root = st.root();
-    let (mut cmd, stdin_prompt) = cli_command(&provider, &root, &prompt, false)?;
+    let (mut cmd, stdin_prompt, remote) = ai_command(&st, &provider, &prompt, false)?;
     crate::clean_command(&mut cmd);
     let mut child = cmd
-        .current_dir(&root)
         .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -263,7 +349,11 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
         let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
         let error = (code != Some(0)).then(|| {
             let e = err_buf.lock().unwrap();
-            e.trim().lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+            match &remote {
+                // 255: ssh itself failed (login, network), not the CLI.
+                Some(label) if code == Some(255) => remote_error(label, &e),
+                _ => e.trim().lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+            }
         });
         app.state::<AppState>().asks.lock().unwrap().remove(&rid);
         let _ = app.emit(&format!("ai-done-{rid}"), AiDone { code, error });
@@ -304,14 +394,9 @@ pub async fn ct_ai_complete(app: AppHandle, prefix: String, suffix: String, lang
     let out = match s.completion.provider.as_str() {
         "openai" => chat_http(&s.completion.base_url, &s.completion.model, COMPLETE_SYSTEM, &user, 2000, true).await?,
         p @ ("claude" | "codex") => {
-            let root = st.root();
             let prompt = format!("{COMPLETE_SYSTEM}\n\n{user}");
-            let (cmd, stdin) = cli_command(p, &root, &prompt, true)?;
-            let (code, out, e) = tauri::async_runtime::spawn_blocking(move || {
-                let mut cmd = cmd;
-                cmd.current_dir(&root);
-                crate::run_with_timeout(cmd, stdin.map(String::into_bytes), 90)
-            })
+            let (cmd, stdin, _) = ai_command(&st, p, &prompt, true)?;
+            let (code, out, e) = tauri::async_runtime::spawn_blocking(move || crate::run_with_timeout(cmd, stdin.map(String::into_bytes), 90))
             .await
             .map_err(err)??;
             if code != 0 {
@@ -327,6 +412,19 @@ pub async fn ct_ai_complete(app: AppHandle, prefix: String, suffix: String, lang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_command_survives_both_shells() {
+        // ssh hands "sh -c '<script>'" to the login shell, which runs the script.
+        let nasty = "it's \"quoted\" $HOME `id` $(id) \\ ; | & \n second line";
+        let (argv, _) = cli_argv("copilot", ".", nasty, false, 50_000).unwrap();
+        let script = format!("printf '%s\\0' {}", argv.iter().map(|a| crate::sq(a)).collect::<Vec<_>>().join(" "));
+        let out = Command::new("sh").arg("-c").arg(format!("sh -c {}", crate::sq(&script))).output().unwrap();
+        let got: Vec<String> = String::from_utf8(out.stdout).unwrap().split('\0').filter(|x| !x.is_empty()).map(String::from).collect();
+        assert_eq!(got, argv);
+        assert_eq!(got.last().unwrap(), nasty);
+        assert!(cli_argv("copilot", ".", &"x".repeat(50_001), false, 50_000).is_err());
+    }
 
     #[test]
     fn setup_actions_are_a_fixed_list() {

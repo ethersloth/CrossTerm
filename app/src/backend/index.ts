@@ -196,6 +196,8 @@ export interface Settings {
   downloadDir: string | null;
   logDir: string | null;
   musicDir: string | null;
+  /** SSH target (profile id or alias:NAME) whose Codex/Claude Code/Copilot the assistant uses; null = this device. */
+  aiHost?: string | null;
 }
 
 export interface Opened {

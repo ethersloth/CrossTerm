@@ -34,6 +34,9 @@ pub struct Settings {
     pub download_dir: Option<String>,
     pub log_dir: Option<String>,
     pub music_dir: Option<String>,
+    /// SSH target (profile id or alias:NAME) whose Codex/Claude Code/Copilot
+    /// the assistant uses instead of this device's. None: this device.
+    pub ai_host: Option<String>,
 }
 
 fn path(config_dir: &Path) -> PathBuf {
@@ -78,6 +81,9 @@ pub fn ct_settings_set(app: AppHandle, st: State<AppState>, settings: Settings) 
     }
     if c.provider == "openai" {
         crate::ai::check_endpoint(&c.base_url)?;
+    }
+    if let Some(h) = settings.ai_host.as_ref().filter(|h| !h.is_empty()) {
+        crate::sessions::ssh_for(&st, h)?;
     }
     for d in [&settings.download_dir, &settings.log_dir, &settings.music_dir].into_iter().flatten() {
         if !Path::new(d).is_absolute() {
