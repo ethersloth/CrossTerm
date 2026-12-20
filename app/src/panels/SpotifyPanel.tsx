@@ -399,6 +399,13 @@ export function SpotifySection() {
       <Browse playOn={playOn} setError={setError} />
       <div className="sp-foot">
         <span className="muted">Connected{st.user ? ` as ${st.user}` : ''}{st.remembered ? '' : ' · for this session only (no keyring)'}</span>
+        <button
+          className="btn tiny"
+          title="Start Spotify on this device so it appears in the device list"
+          onClick={() => backend.spotifyOpenApp().then(() => { refresh(3000); refresh(8000); }).catch((e) => setError(errText(e)))}
+        >
+          Open Spotify app
+        </button>
         <button className="btn tiny" onClick={() => backend.spotifyLogout().then((s) => { setSt(s); setPs(null); setDevices([]); }).catch((e) => notify(errText(e)))}>Disconnect</button>
       </div>
     </div>

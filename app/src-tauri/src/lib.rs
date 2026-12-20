@@ -281,6 +281,7 @@ pub fn run() {
             spotify::ct_spotify_login_cancel,
             spotify::ct_spotify_logout,
             spotify::ct_spotify_open_dashboard,
+            spotify::ct_spotify_open_app,
             spotify::ct_spotify_call,
             smb::ct_smb_status,
             smb::ct_smb_shares,

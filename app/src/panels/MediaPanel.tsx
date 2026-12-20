@@ -5,6 +5,7 @@ import { backend, type MediaPlayer, type SmbSource, type SmbStatus, type Track }
 import { errText, notify, setState, useStore } from '../store';
 import { IconSearch } from '../ui/icons';
 import { SpotifySection } from './SpotifyPanel';
+import { IS_ANDROID } from '../term/manager';
 
 // One audio element for the app lifetime: music keeps playing when the panel
 // is hidden or the workspace changes.
@@ -436,7 +437,7 @@ type Extra = 'spotify' | 'players';
 function Extras() {
   const [open, setOpen] = useState<Extra | null>(() => {
     const v = localStorage.getItem('ct2.media.extra');
-    return v === 'spotify' || v === 'players' ? v : null;
+    return v === 'spotify' || (v === 'players' && !IS_ANDROID) ? v : null;
   });
   const toggle = (x: Extra) =>
     setOpen((o) => {
@@ -447,7 +448,7 @@ function Extras() {
   return (
     <div className={`media-extra ${open ? 'open' : ''}`}>
       <div className="media-extra-heads">
-        {(['spotify', 'players'] as Extra[]).map((x) => (
+        {((IS_ANDROID ? ['spotify'] : ['spotify', 'players']) as Extra[]).map((x) => (
           <button key={x} className={`subhead media-sec-head ${open === x ? 'on' : ''}`} aria-expanded={open === x} onClick={() => toggle(x)}>
             <span className="twisty">{open === x ? '▼' : '▶'}</span> {x === 'spotify' ? 'Spotify' : 'Desktop players'}
           </button>

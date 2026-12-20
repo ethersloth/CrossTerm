@@ -4,7 +4,7 @@
 //! development-mode apps to a few users, so CrossTerm cannot ship one) and
 //! gives CrossTerm its Client ID. Sign-in is the Authorization Code flow with
 //! PKCE: no client secret, the browser does the login, and a one-shot listener
-//! on 127.0.0.1 receives the code. The refresh token lives in the OS keyring;
+//! on 127.0.0.1 receives the code. The refresh token lives in the secret store;
 //! the access token only in memory. The webview never sees either: it asks for
 //! Web API calls by method and path, and only the paths below are allowed.
 
@@ -340,6 +340,17 @@ pub fn ct_spotify_logout(st: State<AppState>) -> Res<Status> {
     c.user.clear();
     save(&st.config_dir, &c)?;
     Ok(status(&st.config_dir))
+}
+
+/// Start the Spotify app (spotify: link), so this device appears in the
+/// Web API's device list and can be played on and controlled.
+#[tauri::command]
+pub fn ct_spotify_open_app() -> Res<()> {
+    if crate::copilot::open_url("spotify:") {
+        Ok(())
+    } else {
+        Err("could not open the Spotify app; is it installed?".into())
+    }
 }
 
 #[tauri::command]

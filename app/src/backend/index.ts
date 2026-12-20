@@ -388,6 +388,7 @@ export const backend = {
   spotifyLoginCancel: () => invoke<void>('ct_spotify_login_cancel'),
   spotifyLogout: () => invoke<SpotifyStatus>('ct_spotify_logout'),
   spotifyOpenDashboard: () => invoke<void>('ct_spotify_open_dashboard'),
+  spotifyOpenApp: () => invoke<void>('ct_spotify_open_app'),
   /** A Web API call by method and path (e.g. GET /me/player); the backend holds the token. */
   spotifyCall: <T = unknown>(method: 'GET' | 'PUT' | 'POST', path: string, query?: Record<string, string | number | boolean>, body?: unknown) =>
     invoke<T>('ct_spotify_call', {
