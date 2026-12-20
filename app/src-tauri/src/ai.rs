@@ -81,14 +81,22 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
         let ready = |id: &str| acc.iter().find(|a| a.id == id).map(|a| (a.ready(), a.status_text())).unwrap_or((false, String::new()));
         let (codex, claude, copilot) = (ready("codex"), ready("claude"), ready("copilot"));
         let key = api_key().is_some();
-        let endpoint_ready = !s.completion.base_url.is_empty() && (key || !s.completion.base_url.starts_with("https://api.openai.com"));
-        vec![
+        // The hosted APIs need a key; a local or self-hosted endpoint may not.
+        let hosted = s.completion.base_url.starts_with("https://api.openai.com") || is_anthropic(&s.completion.base_url);
+        let endpoint_ready = !s.completion.base_url.is_empty() && (key || !hosted);
+        let mut list = vec![
             Provider { id: "codex", name: "ChatGPT Codex", available: codex.0, detail: Some(codex.1), chat: true, completion: true },
             Provider { id: "claude", name: "Claude Code", available: claude.0, detail: Some(claude.1), chat: true, completion: true },
             Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: true },
             Provider {
                 id: "openai",
-                name: if is_anthropic(&s.completion.base_url) { "Claude API" } else { "OpenAI API" },
+                name: if is_anthropic(&s.completion.base_url) {
+                    "Claude API"
+                } else if endpoint_ready {
+                    "OpenAI API"
+                } else {
+                    "AI API"
+                },
                 available: endpoint_ready && !s.chat_model.is_empty(),
                 detail: Some(if endpoint_ready {
                     format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
@@ -98,7 +106,12 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
                 chat: true,
                 completion: true,
             },
-        ]
+        ];
+        // The subscription CLIs (Codex, Claude Code, Copilot) do not run on Android.
+        if cfg!(target_os = "android") {
+            list.retain(|p| p.id == "openai");
+        }
+        list
     })
     .await
     .unwrap_or_default()

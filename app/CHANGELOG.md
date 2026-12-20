@@ -28,6 +28,9 @@
   still never include private keys.
 
 ### Android
+- AI panel lists only the API provider (the subscription CLIs do not run on
+  Android) and starts its setup on Claude; the Claude API now counts as set up
+  only once it has a key.
 - Secrets (AI API key, NAS password, Spotify sign-in) are kept in a mode-0600
   file in the app's private folder, since Android has no OS keyring; app
   backups are off so they don't leave the device.

@@ -322,7 +322,7 @@ function SettingsDialog() {
       <div className="subhead">AI</div>
       <div className="row" style={{ marginBottom: 8 }}>
         <button className="btn primary" onClick={() => setState({ dialog: { kind: 'ai' } })}>AI accounts…</button>
-        <span className="field-note">Sign in to ChatGPT, Claude or Copilot, or connect an API key, in a few clicks.</span>
+        <span className="field-note">{IS_ANDROID ? 'Connect a Claude or OpenAI-compatible API key.' : 'Sign in to ChatGPT, Claude or Copilot, or connect an API key, in a few clicks.'}</span>
       </div>
       <div className="form-grid">
         <Field label="Inline completion">
@@ -510,8 +510,10 @@ function CopilotCompletions({ npm }: { npm: string | null }) {
 function AiDialog() {
   const current = useStore((s) => s.settings);
   const [acc, setAcc] = useState<AiAccounts | null>(null);
-  const [preset, setPreset] = useState<string>(presetFor(current?.completion.baseUrl ?? ''));
-  const [url, setUrl] = useState(current?.completion.baseUrl || PRESETS[0].url);
+  // Nothing set up yet (the default URL, no key): start on the first service, Claude.
+  const fresh = !getState().providers.find((x) => x.id === 'openai')?.available && (current?.completion.baseUrl ?? '') === 'https://api.openai.com/v1';
+  const [preset, setPreset] = useState<string>(fresh ? PRESETS[0].id : presetFor(current?.completion.baseUrl ?? ''));
+  const [url, setUrl] = useState(fresh ? PRESETS[0].url : current?.completion.baseUrl || PRESETS[0].url);
   const [key, setKey] = useState('');
   const [models, setModels] = useState<string[] | null>(null);
   const [chat, setChat] = useState(current?.chatModel ?? '');

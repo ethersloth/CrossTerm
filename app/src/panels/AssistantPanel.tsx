@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { backend } from '../backend';
 import { activeSession, errText, getState, newSid, notify, setState, useStore, type State } from '../store';
 import { colourKeyForSession, connColour, sessStyle, targetHost, targetLabel } from '../session';
-import { refreshCwd, sendToSession, tabTitle } from '../term/manager';
+import { IS_ANDROID, refreshCwd, sendToSession, tabTitle } from '../term/manager';
 import { displayPath, getActiveFileText, getEditorSelection, proposeEdit } from './EditorPanel';
 import { splitAnswer } from '../util/parse';
 import { IconFile, IconSend, IconSpark, IconStop, IconUser } from '../ui/icons';
@@ -240,7 +240,8 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
     };
   }, []);
 
-  const prov = providers.find((p) => p.id === provider);
+  // With a single provider (Android: the API) there is nothing to pick.
+  const prov = providers.find((p) => p.id === provider) ?? (providers.length === 1 ? providers[0] : undefined);
   const usable = (id: string) => !!providers.find((p) => p.id === id && p.available && p.chat);
 
   const send = async () => {
@@ -353,7 +354,9 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
                 ? prov.id === 'openai'
                   ? `Questions go to ${prov.detail}. Only your question and the context shown above are sent; terminal output never is.`
                   : `${prov.name} answers in read-only mode: it can look at project files but cannot edit them or run commands. Terminal output is never sent.`
-                : 'Pick a provider. Codex, Claude Code and Copilot use your own subscription; an API key works too. Nothing is sent until you ask.'}
+                : IS_ANDROID
+                  ? 'Add an API key in AI accounts: Claude (Anthropic) or any OpenAI-compatible service. Nothing is sent until you ask.'
+                  : 'Pick a provider. Codex, Claude Code and Copilot use your own subscription; an API key works too. Nothing is sent until you ask.'}
               {!(prov && usable(prov.id)) && (
                 <div style={{ marginTop: 8 }}>
                   <button className="btn primary tiny" onClick={() => setState({ dialog: { kind: 'ai' } })}>Set up AI accounts…</button>
