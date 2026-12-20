@@ -120,6 +120,8 @@ export interface RemoteStat {
   mtimeMs: number;
 }
 export type RemoteOp = 'mkdir' | 'touch' | 'rename' | 'delete';
+export type DiagKind = 'ping' | 'trace' | 'dns' | 'port' | 'ifaces';
+
 export interface RemoteListing {
   dir: string;
   entries: FsEntry[];
@@ -341,6 +343,9 @@ export const backend = {
   onBinary: (sid: string, cb: (b64: string) => void) => sub<string>(`serial-data-${sid}`, cb),
   onExit: (sid: string, cb: (code: number) => void) => sub<number>(`pty-exit-${sid}`, cb),
   onXfer: (sid: string, cb: (e: XferEvent) => void) => sub<XferEvent>(`xfer-${sid}`, cb),
+  diagStart: (id: string, kind: DiagKind, opts: { host: string; port?: number; count?: number; maxHops?: number }) => invoke<void>('ct_diag_start', { id, kind, opts }),
+  diagStop: (id: string) => invoke<void>('ct_diag_stop', { id }),
+  onDiag: (id: string, cb: (e: { line: string | null; done: boolean }) => void) => sub<{ line: string | null; done: boolean }>(`diag-${id}`, cb),
 
   aiProviders: () => invoke<AiProvider[]>('ct_ai_providers'),
   aiAccounts: () => invoke<AiAccounts>('ct_ai_accounts'),

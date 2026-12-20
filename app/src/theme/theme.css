@@ -1059,3 +1059,9 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .pio-key { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pio-key > span { min-width: 0; overflow-wrap: anywhere; }
 .pio-key .file-btn { flex: none; }
+
+/* Network diagnostics */
+.diag-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.diag-host { flex: 1 1 220px; min-width: 0; }
+.diag-num { width: 7ch; }
+.diag-out { margin: 8px 0 0; min-height: 220px; max-height: 50vh; overflow: auto; padding: 8px 10px; background: var(--term-bg, var(--panel-2)); color: var(--term-fg, var(--ink)); border: 1px solid var(--frame-dim); border-radius: var(--radius); font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; user-select: text; }

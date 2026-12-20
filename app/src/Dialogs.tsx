@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DiagDialog } from './DiagDialog';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { backend, type AiAccount, type AiAccounts, type CopilotSignIn, type CopilotStatus, type ImportMode, type ImportReport, type Profile, type ProfileImportReport, type Settings } from './backend';
 import { errText, getState, notify, openSession, setAppearance, setState, useStore } from './store';
@@ -717,6 +718,7 @@ export function Dialogs() {
   if (d.kind === 'profile') return <ProfileDialog key={d.profile.id || 'new'} initial={d.profile} />;
   if (d.kind === 'settings') return <SettingsDialog />;
   if (d.kind === 'ai') return <AiDialog />;
+  if (d.kind === 'diag') return <DiagDialog />;
   if (d.kind === 'appearance') return <AppearanceDialog section={d.section} />;
   // Nothing to export yet (a new install): start where the user is headed.
   if (d.kind === 'profiles-io') return <ProfilesIoDialog initialTab={d.tab} />;

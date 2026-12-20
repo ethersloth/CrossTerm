@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Network diagnostics
+- New dialog (pulse button): ping, traceroute, DNS lookup, TCP port check and
+  the device's addresses, on every platform. Linux and Android use
+  unprivileged ICMP sockets; macOS and Windows stream the system tools.
+
 ### Profile import / export
 - ⇅ in the Connections panel: export all or chosen profiles to a JSON file
   (Download on Android) or the clipboard; import from a file, the clipboard

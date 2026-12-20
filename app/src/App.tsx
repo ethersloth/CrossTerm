@@ -21,7 +21,7 @@ import { CrtFx } from './ui/CrtFx';
 import { installSounds } from './sound/sounds';
 
 installSounds();
-import { IconBranch, IconCheck, IconGear, IconLayout, IconPalette, IconPlus, IconSerial, IconSpark, IconSplit, IconTerminal } from './ui/icons';
+import { IconBranch, IconCheck, IconGear, IconLayout, IconPalette, IconPlus, IconPulse, IconSerial, IconSpark, IconSplit, IconTerminal } from './ui/icons';
 
 const WORKSPACES: { id: Workspace; label: string }[] = [
   { id: 'developer', label: 'Developer Workspace' },
@@ -149,6 +149,7 @@ function TitleBar() {
         <button className="iconbtn" title="New connection profile (Ctrl+Shift+N)" onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}><IconPlus /></button>
         <button className="iconbtn" title="Command Center 2×2 (Ctrl+2)" onClick={() => setState((s) => ({ workspace: s.workspace === 'command-center' ? 'developer' : 'command-center' }))}><IconSplit /></button>
         <button className="iconbtn" title="Serial Diagnostics (Ctrl+3)" onClick={() => setState({ workspace: 'serial' })}><IconSerial /></button>
+        <button className="iconbtn" title="Network diagnostics: ping, traceroute, DNS, ports" onClick={() => setState({ dialog: { kind: 'diag' } })}><IconPulse /></button>
         <button className="iconbtn" title={`CRT effects ${crt ? 'on' : 'off'}`} aria-pressed={crt} onClick={() => setAppearance((a) => ({ crt: { ...a.crt, enabled: !a.crt.enabled } }))}><IconLayout /></button>
         <button
           className="iconbtn"

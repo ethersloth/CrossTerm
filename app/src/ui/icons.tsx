@@ -27,6 +27,7 @@ export const IconSend = base(<path d="M4 12l16-8-6 16-3-7z" />);
 export const IconSpark = base(<path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z" />);
 export const IconUser = base(<><circle cx="12" cy="8" r="4" /><path d="M4 21c1-4 4-6 8-6s7 2 8 6" /></>);
 export const IconCheck = base(<path d="M5 12l5 5 9-10" />);
+export const IconPulse = base(<path d="M3 12h4l2-6 4 12 2-6h6" />);
 export const IconBars = base(<path d="M5 20v-4M10 20v-8M15 20v-12M20 20V4" />);
 export const IconPalette = base(<><path d="M12 3a9 9 0 100 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 004-4c0-4.5-4-8-9-8z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10" cy="7" r="1" /><circle cx="15" cy="7" r="1" /></>);
 export const IconChevron = base(<path d="M6 9l6 6 6-6" />);

@@ -12,6 +12,7 @@ mod profiles;
 mod secrets;
 mod sessions;
 mod settings;
+mod diag;
 mod smb;
 mod smb_native;
 mod sounds;
@@ -283,6 +284,8 @@ pub fn run() {
             spotify::ct_spotify_logout,
             spotify::ct_spotify_open_dashboard,
             spotify::ct_spotify_open_app,
+            diag::ct_diag_start,
+            diag::ct_diag_stop,
             spotify::ct_spotify_call,
             smb::ct_smb_status,
             smb::ct_smb_shares,

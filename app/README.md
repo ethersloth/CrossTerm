@@ -27,6 +27,7 @@ network request and child process lives in `src-tauri/src/`:
 | `telemetry.rs`| local metrics (/proc, /sys) and the same parsers over SSH |
 | `ai.rs`       | Codex / Claude Code / Copilot CLIs, the Claude API (Anthropic SDK) and OpenAI-compatible endpoints |
 | `media.rs`    | MPRIS players over D-Bus, local music folder scan |
+| `diag.rs`     | network diagnostics: ICMP ping/traceroute, DNS, TCP port check, interfaces |
 | `smb.rs`      | music from an SMB share (NAS) via `smbclient` or `smb_native.rs`, local song cache |
 | `smb_native.rs` | built-in SMB2/3 client (Android, or no smbclient): share list, folder walk, file copy |
 | `secrets.rs`  | OS keyring on desktops; a 0600 file in the app's private folder on Android |
@@ -213,6 +214,12 @@ they were verified).
   On Android it controls the Spotify app on the phone or tablet like any
   other Spotify Connect device: Open Spotify app starts it so it shows up in
   the device list.
+- **Network diagnostics** (pulse button in the title bar; Android: top bar):
+  ping, traceroute, DNS lookup, TCP port check and this device's addresses,
+  streamed as they come in, with Copy. Linux and Android use the kernel's
+  unprivileged ICMP sockets (no root, no setuid tool; IP_RECVERR for the
+  routers along the way); macOS and Windows run the system ping and
+  traceroute / tracert. The first target is the active SSH session's host.
 - **Session logging** per profile to the log folder (files are mode 0600).
 - **ZModem**: `sz` on the remote saves into the download folder; `rz` on the
   remote asks which files to send. A stalled transfer ends after 15 s of silence.
