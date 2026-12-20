@@ -17,7 +17,6 @@ use std::process::Command;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
-const KEYRING_SERVICE: &str = "crossterm2";
 const AUDIO: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav"];
 const MAX_TRACKS: usize = 20_000;
 const CACHE_MAX: u64 = 2 << 30;
@@ -102,13 +101,13 @@ fn password(s: &Source) -> Option<String> {
     if let Some(p) = SESSION_PW.lock().unwrap().as_ref().and_then(|m| m.get(&k).cloned()) {
         return Some(p);
     }
-    keyring::Entry::new(KEYRING_SERVICE, &k).ok()?.get_password().ok()
+    crate::secrets::get(&k)
 }
 
 /// Returns false when only this session will remember it.
 fn store_password(s: &Source, pw: &str) -> bool {
     let k = key_user(s);
-    let ok = keyring::Entry::new(KEYRING_SERVICE, &k).map(|e| e.set_password(pw).is_ok()).unwrap_or(false);
+    let ok = crate::secrets::set(&k, pw).is_ok();
     let mut m = SESSION_PW.lock().unwrap();
     let m = m.get_or_insert_with(HashMap::new);
     if ok {
@@ -132,9 +131,7 @@ fn forget_password(s: &Source) {
     if let Some(m) = SESSION_PW.lock().unwrap().as_mut() {
         m.remove(&k);
     }
-    if let Ok(e) = keyring::Entry::new(KEYRING_SERVICE, &k) {
-        let _ = e.delete_credential();
-    }
+    crate::secrets::delete(&k);
 }
 
 /// A credentials file only this user can read, removed on drop.

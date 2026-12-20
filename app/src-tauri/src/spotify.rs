@@ -21,7 +21,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::State;
 
-const KEYRING_SERVICE: &str = "crossterm2";
 const KEYRING_USER: &str = "spotify-refresh-token";
 /// The port users register; PKCE requests may use any loopback port, so a
 /// busy port falls back to a free one.
@@ -89,24 +88,18 @@ static TOKENS: Mutex<Option<Tokens>> = Mutex::new(None);
 static NOT_REMEMBERED: Mutex<bool> = Mutex::new(false);
 static LOGIN_GEN: AtomicU64 = AtomicU64::new(0);
 
-fn keyring_entry() -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
-}
-
 fn stored_refresh() -> Option<String> {
-    keyring_entry()?.get_password().ok().filter(|t| !t.is_empty())
+    crate::secrets::get(KEYRING_USER)
 }
 
 fn store_refresh(token: &str) {
-    let ok = keyring_entry().map(|e| e.set_password(token).is_ok()).unwrap_or(false);
+    let ok = crate::secrets::set(KEYRING_USER, token).is_ok();
     *NOT_REMEMBERED.lock().unwrap() = !ok;
 }
 
 fn forget() {
     *TOKENS.lock().unwrap() = None;
-    if let Some(e) = keyring_entry() {
-        let _ = e.delete_credential();
-    }
+    crate::secrets::delete(KEYRING_USER);
 }
 
 fn client() -> Res<reqwest::Client> {

@@ -1,7 +1,8 @@
 //! AI providers. Chat runs the user's own CLI (Claude Code, Codex, Copilot) in
-//! a read-only mode, or an OpenAI-compatible HTTP endpoint (OpenAI, Ollama, LM
-//! Studio). Inline completion uses the endpoint (fast) or a CLI on demand.
-//! API keys live in the OS keyring, never in settings files or the webview.
+//! a read-only mode, the Claude API (Anthropic's SDK), or an OpenAI-compatible
+//! HTTP endpoint (OpenAI, Ollama, LM Studio). Inline completion uses the endpoint (fast) or a CLI on demand.
+//! API keys live in the secret store (OS keyring; on Android the app's
+//! private folder), never in settings files or the webview.
 
 use crate::{err, valid_id, AppState, Res};
 use serde::Serialize;
@@ -11,21 +12,19 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const MAX_PROMPT: usize = 200_000;
-const KEYRING_SERVICE: &str = "crossterm2";
 const KEYRING_USER: &str = "openai-compatible-api-key";
 
 fn api_key() -> Option<String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?.get_password().ok().filter(|k| !k.is_empty())
+    crate::secrets::get(KEYRING_USER)
 }
 
 #[tauri::command]
 pub fn ct_ai_set_key(key: String) -> Res<bool> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(err)?;
     if key.trim().is_empty() {
-        let _ = entry.delete_credential();
+        crate::secrets::delete(KEYRING_USER);
         return Ok(false);
     }
-    entry.set_password(key.trim()).map_err(|e| format!("OS keyring unavailable: {e}"))?;
+    crate::secrets::set(KEYRING_USER, key.trim())?;
     Ok(true)
 }
 
@@ -89,7 +88,7 @@ pub async fn ct_ai_providers(app: AppHandle) -> Vec<Provider> {
             Provider { id: "copilot", name: "GitHub Copilot", available: copilot.0, detail: Some(copilot.1), chat: true, completion: true },
             Provider {
                 id: "openai",
-                name: "OpenAI API",
+                name: if is_anthropic(&s.completion.base_url) { "Claude API" } else { "OpenAI API" },
                 available: endpoint_ready && !s.chat_model.is_empty(),
                 detail: Some(if endpoint_ready {
                     format!("{} · {}", s.completion.base_url, if s.chat_model.is_empty() { "set a chat model" } else { &s.chat_model })
@@ -111,7 +110,17 @@ struct AiDone {
     error: Option<String>,
 }
 
-async fn chat_http(base: &str, model: &str, system: &str, user: &str, max_tokens: u32) -> Res<String> {
+/// One chat turn with the API-key service: the Claude API through Anthropic's
+/// SDK, anything else as an OpenAI-compatible endpoint. `fast` asks for low
+/// effort where the model supports it (inline completion, tests).
+async fn chat_http(base: &str, model: &str, system: &str, user: &str, max_tokens: u32, fast: bool) -> Res<String> {
+    if is_anthropic(base) {
+        return claude_chat(model, system, user, max_tokens, fast).await;
+    }
+    openai_chat(base, model, system, user, max_tokens).await
+}
+
+async fn openai_chat(base: &str, model: &str, system: &str, user: &str, max_tokens: u32) -> Res<String> {
     check_endpoint(base)?;
     if model.is_empty() {
         return Err("no model configured (Settings → AI)".into());
@@ -181,7 +190,8 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
                 &s.chat_model,
                 "You are the assistant inside CrossTerm, a remote engineering workstation. Be concise.",
                 &prompt,
-                1500,
+                16000,
+                false,
             )
             .await;
             match r {
@@ -279,7 +289,7 @@ pub async fn ct_ai_complete(app: AppHandle, prefix: String, suffix: String, lang
     let suf: String = suffix.chars().take(2000).collect();
     let user = format!("File: {path} ({language})\n{pre}<CURSOR>{suf}");
     let out = match s.completion.provider.as_str() {
-        "openai" => chat_http(&s.completion.base_url, &s.completion.model, COMPLETE_SYSTEM, &user, 200).await?,
+        "openai" => chat_http(&s.completion.base_url, &s.completion.model, COMPLETE_SYSTEM, &user, 2000, true).await?,
         p @ ("claude" | "codex") => {
             let root = st.root();
             let prompt = format!("{COMPLETE_SYSTEM}\n\n{user}");
@@ -534,6 +544,11 @@ async fn get_json(url: String, key: Option<String>) -> Res<serde_json::Value> {
 pub async fn ct_ai_models(st: State<'_, AppState>) -> Res<Vec<String>> {
     let base = st.settings.lock().unwrap().completion.base_url.clone();
     check_endpoint(&base)?;
+    if is_anthropic(&base) {
+        let mut ids = claude_models().await?;
+        ids.sort();
+        return Ok(ids);
+    }
     let body = get_json(format!("{}/models", base.trim_end_matches('/')), api_key()).await?;
     let mut ids: Vec<String> = body
         .get("data")
@@ -549,6 +564,90 @@ pub async fn ct_ai_models(st: State<'_, AppState>) -> Res<Vec<String>> {
 #[tauri::command]
 pub async fn ct_ai_test(st: State<'_, AppState>) -> Res<String> {
     let s = st.settings.lock().unwrap().clone();
-    let reply = chat_http(&s.completion.base_url, &s.chat_model, "You are a connection test.", "Reply with the single word OK.", 16).await?;
+    let reply = chat_http(&s.completion.base_url, &s.chat_model, "You are a connection test.", "Reply with the single word OK.", 2000, true).await?;
     Ok(reply.trim().chars().take(80).collect())
+}
+
+// ---------- Anthropic (Claude API) ----------
+
+/// The Claude API is chosen by its base URL in the API-key settings.
+pub fn is_anthropic(base: &str) -> bool {
+    reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(|h| h == "api.anthropic.com")).unwrap_or(false)
+}
+
+fn claude_client() -> Res<anthropic::Client> {
+    let key = api_key().ok_or("no Claude API key saved (AI accounts → API key)")?;
+    anthropic::Client::new(key).map_err(|e| format!("Claude API: {e}"))
+}
+
+/// Models where server-side refusal fallbacks apply.
+fn claude_has_fallbacks(model: &str) -> bool {
+    ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&model)
+}
+
+/// Models that accept output_config.effort (Claude 4.6 and later).
+fn claude_has_effort(model: &str) -> bool {
+    ["claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6"]
+        .iter()
+        .any(|p| model.starts_with(p))
+}
+
+async fn claude_chat(model: &str, system: &str, user: &str, max_tokens: u32, fast: bool) -> Res<String> {
+    if model.is_empty() {
+        return Err("no model configured (AI accounts)".into());
+    }
+    claude_chat_with(&claude_client()?, model, system, user, max_tokens, fast).await
+}
+
+async fn claude_chat_with(client: &anthropic::Client, model: &str, system: &str, user: &str, max_tokens: u32, fast: bool) -> Res<String> {
+    use anthropic::types::beta::messages::{BetaEffortLevel, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason, MessageCreateParams};
+    let mut params = MessageCreateParams::new(model.to_string(), [BetaMessageParam::user(user.to_string())], max_tokens as i64).system(system.to_string());
+    if claude_has_fallbacks(model) {
+        params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
+    }
+    if fast && claude_has_effort(model) {
+        params = params.output_config(BetaOutputConfig::new().effort(BetaEffortLevel::Low));
+    }
+    let message = client.beta().messages().create(params).await.map_err(|e| format!("Claude API: {e}"))?;
+    if matches!(message.stop_reason, Some(BetaStopReason::Refusal)) {
+        return Err("Claude declined this request".into());
+    }
+    Ok(message.text())
+}
+
+async fn claude_models() -> Res<Vec<String>> {
+    use anthropic::types::models::ModelListParams;
+    let client = claude_client()?;
+    let page = client.models().list(ModelListParams::new().limit(100)).await.map_err(|e| format!("Claude API: {e}"))?;
+    Ok(page.data.iter().map(|m| m.id.to_string()).collect())
+}
+
+#[cfg(test)]
+mod claude_tests {
+    use super::*;
+    use anthropic::transport::mock::MockHttpClient;
+    use anthropic::types::beta::messages::BetaMessage;
+
+    #[tokio::test]
+    async fn claude_requests_use_fallbacks_and_low_effort_for_completion() {
+        let api = MockHttpClient::new();
+        api.push_message(BetaMessage::mock("fn main() {}"));
+        let out = claude_chat_with(&api.client(), "claude-opus-5-5", "sys", "user text", 2000, true).await.unwrap();
+        assert_eq!(out, "fn main() {}");
+        let req = api.last_request();
+        let body = req.json();
+        assert_eq!(body["model"], "claude-opus-5-5");
+        assert_eq!(body["system"], "sys");
+        assert_eq!(body["fallbacks"], "default");
+        assert_eq!(body["output_config"]["effort"], "low");
+        assert!(req.header("anthropic-beta").unwrap_or("").contains("server-side-fallback-2026-07-01"));
+        assert!(body.get("thinking").is_none());
+
+        // Older model: neither fallbacks nor effort are sent.
+        api.push_message(BetaMessage::mock("ok"));
+        claude_chat_with(&api.client(), "claude-haiku-4-5", "s", "u", 100, true).await.unwrap();
+        let body = api.last_request().json();
+        assert!(body.get("fallbacks").is_none() && body.get("output_config").is_none());
+        assert!(is_anthropic("https://api.anthropic.com") && !is_anthropic("https://api.openai.com/v1"));
+    }
 }

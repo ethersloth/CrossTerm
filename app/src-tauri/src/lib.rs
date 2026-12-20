@@ -9,6 +9,7 @@ mod copilot;
 mod files;
 mod media;
 mod profiles;
+mod secrets;
 mod sessions;
 mod settings;
 mod smb;

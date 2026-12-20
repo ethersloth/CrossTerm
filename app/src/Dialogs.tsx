@@ -341,7 +341,7 @@ function SettingsDialog() {
           <input value={st.completion.baseUrl} onChange={(e) => comp({ baseUrl: e.target.value.trim() })} placeholder="https://api.openai.com/v1" spellCheck={false} />
         </Field>
         <Field label="Completion model"><input value={st.completion.model} onChange={(e) => comp({ model: e.target.value.trim() })} placeholder="gpt-4.1-mini, qwen2.5-coder:7b…" spellCheck={false} /></Field>
-        <Field label="Chat model" hint="Enables the OpenAI API card in the assistant."><input value={st.chatModel} onChange={(e) => setSt({ ...st, chatModel: e.target.value.trim() })} spellCheck={false} /></Field>
+        <Field label="Chat model" hint="Enables the API card in the assistant."><input value={st.chatModel} onChange={(e) => setSt({ ...st, chatModel: e.target.value.trim() })} spellCheck={false} /></Field>
         <Field label="Suggest as you type"><input type="checkbox" checked={st.completion.auto} onChange={(e) => comp({ auto: e.target.checked })} /></Field>
         <Field label="API key" hint="Stored in the OS keyring, not in settings files.">
           <span className="row">
@@ -365,6 +365,7 @@ function SettingsDialog() {
 // AI accounts: subscriptions (CLI install + sign-in) and pay-per-use API keys.
 
 const PRESETS = [
+  { id: 'anthropic', name: 'Anthropic (Claude)', url: 'https://api.anthropic.com', key: true, hint: 'Create a key at platform.claude.com → API keys.' },
   { id: 'openai', name: 'OpenAI', url: 'https://api.openai.com/v1', key: true, hint: 'Create a key at platform.openai.com → API keys.' },
   { id: 'openrouter', name: 'OpenRouter (many models, one key)', url: 'https://openrouter.ai/api/v1', key: true, hint: 'Create a key at openrouter.ai → Keys.' },
   { id: 'ollama', name: 'Ollama on this computer (free, local)', url: 'http://127.0.0.1:11434/v1', key: false, hint: 'Install Ollama and pull a model first, e.g. ollama pull qwen2.5-coder.' },
@@ -517,7 +518,7 @@ function AiDialog() {
   const [auto, setAuto] = useState(current?.completion.auto ?? true);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[3];
+  const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[PRESETS.length - 1];
 
   const refresh = () => backend.aiAccounts().then(setAcc).catch(() => {});
   useEffect(() => {
@@ -540,13 +541,13 @@ function AiDialog() {
     try {
       if (p.key && key.trim()) await backend.aiSetKey(key.trim());
       // Hosted services need a key; local/custom endpoints often do not.
-      if ((preset === 'openai' || preset === 'openrouter') && !key.trim() && !acc?.hasKey) throw new Error('Paste your API key first.');
+      if ((preset === 'anthropic' || preset === 'openai' || preset === 'openrouter') && !key.trim() && !acc?.hasKey) throw new Error('Paste your API key first.');
       await saveEndpoint({ completion: { baseUrl: url.trim() } });
       const list = await backend.aiModels();
       if (!list.length) throw new Error('Connected, but the service lists no models.');
       setModels(list);
-      setChat(pickModel(list, chat, /gpt-5|gpt-4|claude|sonnet|llama|qwen/i));
-      setCode(pickModel(list, code, /mini|coder|flash|haiku|small/i));
+      setChat(pickModel(list, chat, preset === 'anthropic' ? /^claude-opus-5-5$/ : /gpt-5|gpt-4|claude|sonnet|llama|qwen/i));
+      setCode(pickModel(list, code, preset === 'anthropic' ? /^claude-opus-5-5$/ : /mini|coder|flash|haiku|small/i));
       setKey('');
       setMsg({ ok: true, text: `Connected: ${list.length} models available. Pick models below, then Save & test.` });
       refresh();
@@ -567,7 +568,7 @@ function AiDialog() {
         completion: { baseUrl: url.trim(), model: code, auto, provider: auto ? 'openai' : st.completion.provider === 'off' ? 'openai' : st.completion.provider },
       });
       const reply = await backend.aiTest();
-      setMsg({ ok: true, text: `Working: ${chat} replied “${reply}”. The OpenAI API card is ready in the assistant.` });
+      setMsg({ ok: true, text: `Working: ${chat} replied “${reply}”. The ${preset === 'anthropic' ? 'Claude' : 'OpenAI'} API card is ready in the assistant.` });
       backend.aiProviders().then((providers) => setState({ providers })).catch(() => {});
     } catch (e) {
       setMsg({ ok: false, text: errText(e) });
@@ -588,15 +589,20 @@ function AiDialog() {
         </>
       }
     >
-      <div className="subhead">Use a subscription you already pay for</div>
-      <div className="field-note">No API key needed: CrossTerm runs the provider's own app, signed in to your account, in read-only mode.</div>
-      <div className="acct-grid">
-        {!acc && <div className="note">Checking what is installed…</div>}
-        {acc?.clis.map((a) => <AccountCard key={a.id} a={a} npm={acc.npm} />)}
-        {acc && <CopilotCompletions npm={acc.npm} />}
-      </div>
+      {!IS_ANDROID && (
+        <>
+          <div className="subhead">Use a subscription you already pay for</div>
+          <div className="field-note">No API key needed: CrossTerm runs the provider's own app, signed in to your account, in read-only mode.</div>
+          <div className="acct-grid">
+            {!acc && <div className="note">Checking what is installed…</div>}
+            {acc?.clis.map((a) => <AccountCard key={a.id} a={a} npm={acc.npm} />)}
+            {acc && <CopilotCompletions npm={acc.npm} />}
+          </div>
+        </>
+      )}
 
-      <div className="subhead">Or pay per use with an API key</div>
+      <div className="subhead">{IS_ANDROID ? 'Use an API key' : 'Or pay per use with an API key'}</div>
+      {IS_ANDROID && <div className="field-note">Claude Code, Codex and Copilot are desktop apps and cannot run on Android; an API key works here.</div>}
       <div className="form-grid">
         <Field label="Service" hint={p.hint}>
           <select
@@ -616,7 +622,7 @@ function AiDialog() {
           <Field label="Endpoint URL"><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/v1" spellCheck={false} /></Field>
         )}
         {p.key && (
-          <Field label="API key" hint={acc?.hasKey ? 'A key is saved in the OS keyring; paste a new one to replace it.' : 'Kept in the OS keyring, never in settings files.'}>
+          <Field label="API key" hint={acc?.hasKey ? `A key is saved ${IS_ANDROID ? 'in CrossTerm’s private storage' : 'in the OS keyring'}; paste a new one to replace it.` : `Kept ${IS_ANDROID ? 'in CrossTerm’s private storage' : 'in the OS keyring'}, never in settings files.`}>
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={acc?.hasKey ? '•••••• saved' : preset === 'custom' ? 'optional for local services' : 'paste your key'} autoComplete="off" />
           </Field>
         )}
@@ -629,7 +635,7 @@ function AiDialog() {
           <Field label="Chat model">
             <select value={chat} onChange={(e) => setChat(e.target.value)}>{models.map((m) => <option key={m}>{m}</option>)}</select>
           </Field>
-          <Field label="Code completion model" hint="A small, fast model works best.">
+          <Field label="Code completion model" hint={preset === 'anthropic' ? 'Asked at low effort, so replies come quickly.' : 'A small, fast model works best.'}>
             <select value={code} onChange={(e) => setCode(e.target.value)}>{models.map((m) => <option key={m}>{m}</option>)}</select>
           </Field>
           <Field label="Suggest code as you type"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /></Field>
