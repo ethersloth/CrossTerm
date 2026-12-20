@@ -14,6 +14,7 @@ mod sessions;
 mod settings;
 mod diag;
 mod vpn;
+mod keyboard;
 mod smb;
 mod smb_native;
 mod sounds;
@@ -237,7 +238,7 @@ pub fn run() {
     // Before any other thread starts: set_var is not thread-safe.
     #[cfg(unix)]
     adopt_login_path();
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(vpn::plugin());
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(vpn::plugin()).plugin(keyboard::plugin());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_opener::init());
     builder
@@ -293,6 +294,7 @@ pub fn run() {
             vpn::ct_vpn_connect,
             vpn::ct_vpn_disconnect,
             vpn::ct_vpn_status,
+            keyboard::ct_hardware_keyboard,
             spotify::ct_spotify_call,
             smb::ct_smb_status,
             smb::ct_smb_shares,

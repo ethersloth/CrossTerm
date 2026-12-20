@@ -10,6 +10,7 @@ import { MediaPanel } from './panels/MediaPanel';
 import { sessStyle } from './session';
 import { IS_ANDROID, armCtrl, onCtrlArmed, sendToSession, tabTitle } from './term/manager';
 import { IconGear, IconPalette, IconPulse } from './ui/icons';
+import { KeyboardToggle } from './ui/KeyboardToggle';
 
 /** Phones in portrait: one panel at a time, tabs at the bottom. */
 export function useCompact() {
@@ -66,6 +67,7 @@ function CompactBar() {
         <span className={`dot ${session?.state === 'connected' ? '' : 'off'}`} /> <span className="sess-label">{session ? tabTitle(session) : 'No session'}</span>
       </span>
       <span className="spacer" />
+      <KeyboardToggle />
       <button className="iconbtn" title="Network: diagnostics and VPN" onClick={() => setState({ dialog: { kind: 'diag' } })}><IconPulse /></button>
       <button className="iconbtn" title="Appearance" onClick={() => setState({ dialog: { kind: 'appearance' } })}><IconPalette /></button>
       <button className="iconbtn" title="Settings" onClick={() => setState({ dialog: { kind: 'settings' } })}><IconGear /></button>

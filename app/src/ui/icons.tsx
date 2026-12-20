@@ -32,3 +32,5 @@ export const IconBars = base(<path d="M5 20v-4M10 20v-8M15 20v-12M20 20V4" />);
 export const IconPalette = base(<><path d="M12 3a9 9 0 100 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 004-4c0-4.5-4-8-9-8z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10" cy="7" r="1" /><circle cx="15" cy="7" r="1" /></>);
 export const IconChevron = base(<path d="M6 9l6 6 6-6" />);
 export const IconFileDoc = IconFile;
+export const IconKeyboard = base(<><rect x="2.5" y="6" width="19" height="12" rx="1.5" /><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6" /></>);
+export const IconKeyboardOff = base(<><rect x="2.5" y="6" width="19" height="12" rx="1.5" /><path d="M6 10h.01M9.5 10h.01M13 10h.01M9 14h6M3 3l18 18" /></>);

@@ -43,6 +43,11 @@ layout: one panel at a time with tabs at the bottom (Hosts, Files, Term, Edit,
 AI, Media) and a key row above the terminal (Ctrl for the next key, Esc, Tab,
 arrows, `| ~ / -`). Tablets and landscape use the desktop layout.
 
+With a Bluetooth keyboard (or scrcpy), the keyboard button in the title bar
+switches to hardware-keyboard mode: the on-screen keyboard stays hidden
+everywhere in CrossTerm while typing still works. Tap it again to get the
+on-screen keyboard back; the choice is remembered on the device.
+
 SSH uses a bundled OpenSSH 10.6 client (static OpenSSL 3.5), so everything
 works as on the desktop: host-key prompts, ControlMaster sessions, the Remote
 browser and safe saves. Its home is the app's private folder: put keys in

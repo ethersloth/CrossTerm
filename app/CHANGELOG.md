@@ -28,6 +28,11 @@
   still never include private keys.
 
 ### Android
+- Hardware-keyboard toggle (keyboard button in the title bar): keeps the
+  on-screen keyboard hidden while a Bluetooth keyboard or scrcpy types
+  (window flag FLAG_ALT_FOCUSABLE_IM plus inputmode="none"); remembered.
+- Launcher icon is the CrossTerm logo (was the Tauri template icon); the
+  phone top bar shows the logo too.
 - AI panel lists only the API provider (the subscription CLIs do not run on
   Android) and starts its setup on Claude; the Claude API now counts as set up
   only once it has a key.
