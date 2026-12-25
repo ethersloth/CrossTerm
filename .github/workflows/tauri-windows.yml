@@ -65,6 +65,8 @@ jobs:
           node-version: 24
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev libudev-dev lrzsz openssh-server
+      # The ping and traceroute test uses unprivileged ICMP sockets.
+      - run: sudo sysctl -w net.ipv4.ping_group_range='0 2147483647'
       - run: npm ci && npm run build
       - name: Unit tests
         working-directory: app/src-tauri
