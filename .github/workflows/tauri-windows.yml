@@ -81,6 +81,8 @@ jobs:
           ssh-keygen -q -t rsa -N '' -f /tmp/ct2_key
           ssh-keygen -q -t ed25519 -N '' -f /tmp/ct2_host
           cat /tmp/ct2_key.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          # The runner's account is locked, which sshd refuses; '*' only means no password.
+          sudo usermod -p '*' "$USER"
           sudo mkdir -p /run/sshd
           sudo /usr/sbin/sshd -f /dev/null -h /tmp/ct2_host -o ListenAddress=127.0.0.1 -o Port=2222 -o PasswordAuthentication=no -E /tmp/sshd.log
           CT2_SSHD="$USER 2222 /tmp/ct2_key" timeout 180 cargo test --lib real_openssh -- --ignored --nocapture || { sudo cat /tmp/sshd.log; exit 1; }
