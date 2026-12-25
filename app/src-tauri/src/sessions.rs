@@ -25,6 +25,8 @@ pub enum Backing {
     /// `stop` ends the reader thread: a quiet serial port only ever times out,
     /// so without it the thread (and its fd, which holds the port lock) lives on.
     Serial { port: NativePort, stop: Arc<AtomicBool> },
+    #[cfg(windows)]
+    Ssh(crate::winssh::Session),
 }
 
 #[cfg(unix)]
@@ -127,7 +129,34 @@ pub fn ssh_args(cfg: &SshCfg, control: &Path, interactive: bool) -> Res<Vec<Stri
     Ok(a)
 }
 
+/// Windows: the logged-in connection of an open terminal to this target.
+#[cfg(windows)]
+pub enum Live {
+    Yes(Arc<crate::winssh::Conn>),
+    /// Only a terminal run by the system ssh, which cannot share its login.
+    External,
+    No,
+}
+
+#[cfg(windows)]
+pub fn live(st: &AppState, cfg: &SshCfg) -> Live {
+    let sessions = st.sessions.lock().unwrap();
+    let mut found = Live::No;
+    for s in sessions.values().filter(|s| s.ssh.as_ref() == Some(cfg)) {
+        match &s.backing {
+            Backing::Ssh(x) => {
+                if let Some(c) = x.conn() {
+                    return Live::Yes(c);
+                }
+            }
+            _ => found = Live::External,
+        }
+    }
+    found
+}
+
 /// Is there a live authenticated master for this target?
+#[cfg(not(windows))]
 pub fn master_alive(cfg: &SshCfg, control: &Path) -> bool {
     let Ok(mut args) = ssh_args(cfg, control, false) else { return false };
     // `ssh -O check` must come before the destination.
@@ -208,6 +237,14 @@ fn start_helper(
     xfer: Arc<Mutex<Option<Xfer>>>,
     label: String,
 ) -> Res<()> {
+    // Windows has no lrzsz: the app itself is the helper (see zmodem.rs).
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new(std::env::current_exe().map_err(err)?);
+        c.args(["--ct-zmodem", program]);
+        c
+    };
+    #[cfg(not(windows))]
     let mut cmd = std::process::Command::new(program);
     crate::clean_command(&mut cmd);
     let mut child = cmd
@@ -217,7 +254,7 @@ fn start_helper(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{program}: {e} (install lrzsz)"))?;
+        .map_err(|e| if cfg!(windows) { format!("{program}: {e}") } else { format!("{program}: {e} (install lrzsz)") })?;
     let stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -401,6 +438,8 @@ fn pump(
             let mut sessions = st.sessions.lock().unwrap();
             let code = match sessions.get_mut(&sid).map(|s| &mut s.backing) {
                 Some(Backing::Pty { child, .. }) => child.wait().map(|s| s.exit_code() as i64).unwrap_or(-1),
+                #[cfg(windows)]
+                Some(Backing::Ssh(s)) => s.exit_code(),
                 _ => -1,
             };
             sessions.remove(&sid);
@@ -520,6 +559,20 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
             (c, Some(cfg))
         }
     };
+    #[cfg(windows)]
+    if let Some(cfg) = &ssh {
+        if let Some(plan) = crate::winssh::plan(&ssh_args(cfg, &st.control_dir, true)?)? {
+            let (s, reader, writer) = crate::winssh::open(plan, req.cols.max(2), req.rows.max(2));
+            let writer: SharedWriter = Arc::new(Mutex::new(writer));
+            let xfer = Arc::new(Mutex::new(None));
+            st.sessions.lock().unwrap().insert(
+                req.sid.clone(),
+                Session { backing: Backing::Ssh(s), writer: writer.clone(), profile_id: profile.map(|p| p.id), ssh, xfer: xfer.clone() },
+            );
+            pump(app, req.sid, reader, log, false, true, writer, xfer, None);
+            return Ok(Opened { label, binary: false, logging: log_path });
+        }
+    }
     let (remove, set) = crate::child_env();
     remove.iter().for_each(|k| cmd.env_remove(k));
     set.into_iter().for_each(|(k, v)| cmd.env(k, v));
@@ -578,6 +631,11 @@ pub fn ct_session_resize(st: State<AppState>, sid: String, cols: u16, rows: u16)
             .resize(PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 })
             .map_err(err),
         Some(Backing::Serial { .. }) => Ok(()),
+        #[cfg(windows)]
+        Some(Backing::Ssh(s)) => {
+            s.resize(cols.max(2), rows.max(2));
+            Ok(())
+        }
         None => Err("no such session".into()),
     }
 }
@@ -600,6 +658,9 @@ fn kill_session(s: &mut Session) {
             #[cfg(windows)]
             let _ = port;
         }
+        // Dropping the session ends the connection.
+        #[cfg(windows)]
+        Backing::Ssh(_) => {}
     }
 }
 
@@ -718,7 +779,7 @@ pub fn close_all(st: &AppState) {
         kill_session(&mut s);
     }
     for (_, c) in st.asks.lock().unwrap().drain() {
-        let _ = c.lock().unwrap().kill();
+        c.stop();
     }
 }
 

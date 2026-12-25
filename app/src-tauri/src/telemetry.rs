@@ -1,12 +1,17 @@
 //! Telemetry from /proc, /sys and statvfs. One set of parsers serves both the
 //! local workstation and remote Linux devices (read over the existing SSH
 //! session with a single read-only `cat`-style script). Values that cannot be
-//! read stay null/zero; nothing is invented.
+//! read stay null/zero; nothing is invented. Local values on Windows come from
+//! the sysinfo crate.
+
+// The /proc readers for this machine have no use on Windows.
+#![cfg_attr(windows, allow(dead_code))]
 
 use crate::{AppState, Res};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(not(windows))]
 use tauri::State;
 
 #[derive(Serialize)]
@@ -329,6 +334,104 @@ fn local_disk() -> (Disk, String) {
     (disk_root(), "/".into())
 }
 
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::sync::Mutex;
+    use sysinfo::{Disks, InterfaceOperationalState, Networks, System};
+
+    struct Readers {
+        sys: Option<System>,
+        /// CPU use is measured between two readings.
+        measured: bool,
+        disks: Option<Disks>,
+        nets: Option<Networks>,
+    }
+    static READERS: Mutex<Option<Readers>> = Mutex::new(None);
+
+    pub fn snapshot() -> SysSnapshot {
+        let mut g = READERS.lock().unwrap();
+        let r = g.get_or_insert_with(|| Readers {
+            sys: System::new().ok(),
+            measured: false,
+            disks: Disks::new_with_refreshed_list().ok(),
+            nets: Networks::new_with_refreshed_list().ok(),
+        });
+        if let Some(s) = &mut r.sys {
+            s.refresh_cpu_usage();
+            s.refresh_memory();
+        }
+        if let Some(d) = &mut r.disks {
+            d.refresh(true);
+        }
+        if let Some(n) = &mut r.nets {
+            n.refresh(true);
+        }
+        let sys = r.sys.as_ref();
+        let cpu = sys.filter(|_| r.measured).map(|s| Cpu { total: s.global_cpu_usage(), cores: s.cpus().iter().map(|c| c.usage()).collect() });
+        r.measured = true;
+        // The drive Windows is on, as "/" elsewhere.
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let root = std::path::PathBuf::from(format!("{drive}\\"));
+        let disk = r.disks.iter().flat_map(|d| d.iter()).find(|d| d.mount_point() == root).map(|d| Disk { total: d.total_space(), avail: d.available_space() }).unwrap_or_default();
+        let mut net: Vec<NetIface> = r
+            .nets
+            .iter()
+            .flat_map(|n| n.iter())
+            .map(|(name, n)| {
+                let mut ips: Vec<_> = n.ip_networks().iter().filter(|i| !i.addr.is_loopback()).collect();
+                ips.sort_by_key(|i| i.addr.is_ipv6());
+                NetIface {
+                    name: name.to_string_lossy().into_owned(),
+                    rx_bytes: n.total_received(),
+                    tx_bytes: n.total_transmitted(),
+                    state: if n.operational_state() == InterfaceOperationalState::Up { "up" } else { "down" }.into(),
+                    addrs: ips.iter().map(|i| format!("{}/{}", i.addr, i.prefix)).collect(),
+                }
+            })
+            // Windows lists filter drivers and idle virtual adapters too.
+            .filter(|n| !n.addrs.is_empty())
+            .collect();
+        net.sort_by(|a, b| a.name.cmp(&b.name));
+        SysSnapshot {
+            ts: now_ms(),
+            source: "local".into(),
+            hostname: hostname(),
+            kernel: System::long_os_version().unwrap_or_else(|_| "Windows".into()),
+            arch: std::env::consts::ARCH.into(),
+            uptime_sec: System::uptime().unwrap_or(0),
+            load: [0.0; 3],
+            cpu,
+            cpu_model: sys.and_then(|s| s.cpus().first()).map(|c| c.brand().trim().to_string()).unwrap_or_default(),
+            threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
+            mem: sys.map(|s| Mem { total: s.total_memory(), available: s.available_memory(), swap_total: s.total_swap(), swap_free: s.free_swap() }).unwrap_or_default(),
+            disk,
+            disk_label: drive,
+            net,
+            temp_c: None,
+        }
+    }
+
+    #[test]
+    fn local_values_are_read() {
+        snapshot();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let s = snapshot();
+        println!("{}", serde_json::to_string(&s).unwrap());
+        assert!(s.cpu.is_some_and(|c| !c.cores.is_empty() && (0.0..=100.0).contains(&c.total)));
+        assert!(s.mem.total > s.mem.available && s.mem.available > 0);
+        assert!(s.disk.total > s.disk.avail && s.disk.avail > 0);
+        assert!(s.uptime_sec > 0 && !s.hostname.is_empty() && s.kernel.contains("Windows"));
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn ct_sys() -> SysSnapshot {
+    win::snapshot()
+}
+
+#[cfg(not(windows))]
 #[tauri::command]
 pub fn ct_sys(st: State<AppState>) -> SysSnapshot {
     let cpuinfo = read_trim("/proc/cpuinfo");

@@ -73,11 +73,77 @@ pub fn default_shell() -> String {
 
 /// The OpenSSH client: the system one, or the copy bundled in the APK.
 pub fn ssh_program() -> PathBuf {
+    // Not another ssh on PATH (Git's): it uses other paths and no agent pipe.
+    #[cfg(windows)]
+    if let Some(p) = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join(r"System32\OpenSSH\ssh.exe")).filter(|p| p.is_file()) {
+        return p;
+    }
     #[cfg(target_os = "android")]
     if let Some(lib) = native_lib_dir() {
         return lib.join("libssh.so");
     }
     PathBuf::from("ssh")
+}
+
+/// Windows: folders that installers of command-line tools add to PATH. A
+/// program started before the install does not see that, so look there too.
+#[cfg(windows)]
+pub fn adopt_tool_path() {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let known = [("APPDATA", "npm"), ("ProgramFiles", "nodejs"), ("USERPROFILE", r".local\bin"), ("LOCALAPPDATA", r"Microsoft\WinGet\Links")];
+    for (var, sub) in known {
+        if let Some(d) = std::env::var_os(var).map(|v| PathBuf::from(v).join(sub)) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    if let Ok(p) = std::env::join_paths(dirs) {
+        std::env::set_var("PATH", p);
+    }
+}
+
+/// The file behind a command name, the way a Windows shell finds it.
+#[cfg(windows)]
+pub fn find_tool(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| ["exe", "cmd", "bat"].map(|e| d.join(format!("{name}.{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// What an npm launcher (`codex.cmd`) runs: node with a script, or a program.
+#[cfg(windows)]
+fn npm_target(cmd: &std::path::Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(cmd).ok()?;
+    let line = text.lines().rev().find(|l| l.contains("%*"))?;
+    let quoted = line.split('"').rfind(|s| s.to_lowercase().starts_with("%dp0%\\"))?;
+    Some(cmd.parent()?.join(&quoted[6..])).filter(|p| p.is_file())
+}
+
+/// A command-line tool by name. npm installs `.cmd` launchers on Windows;
+/// going through cmd.exe would break multi-line arguments and leave the tool
+/// running when it is stopped, so run what the launcher runs.
+pub fn tool(name: &str) -> std::process::Command {
+    #[cfg(windows)]
+    if let Some(p) = find_tool(name) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return std::process::Command::new(p);
+        }
+        if let Some(t) = npm_target(&p) {
+            if t.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                return std::process::Command::new(t);
+            }
+            let beside = p.with_file_name("node.exe");
+            if let Some(node) = Some(beside).filter(|n| n.is_file()).or_else(|| find_tool("node")) {
+                let mut c = std::process::Command::new(node);
+                c.arg(t);
+                return c;
+            }
+        }
+        return std::process::Command::new(p);
+    }
+    std::process::Command::new(name)
 }
 
 /// Options OpenSSH needs on Android, where it cannot find a home directory
@@ -130,4 +196,35 @@ fn native_lib_dir() -> Option<PathBuf> {
             .and_then(|p| PathBuf::from(p).parent().map(PathBuf::from))
     })
     .clone()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npm_launchers_are_looked_through() {
+        let d = std::env::temp_dir().join(format!("ct2-npm-{}", std::process::id()));
+        let js = d.join(r"node_modules\@x\y\bin\y.js");
+        std::fs::create_dir_all(js.parent().unwrap()).unwrap();
+        std::fs::write(&js, "").unwrap();
+        let cmd = d.join("y.cmd");
+        std::fs::write(&cmd, "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@x\\y\\bin\\y.js\" %*\r\n").unwrap();
+        assert_eq!(npm_target(&cmd), Some(js));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// With real npm tools on PATH: `CT2_TOOLS="codex copilot" cargo test real_tools -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_tools_run_without_cmd() {
+        for name in std::env::var("CT2_TOOLS").unwrap().split(' ') {
+            let mut c = tool(name);
+            println!("{name}: {c:?}");
+            assert!(!c.get_program().to_string_lossy().ends_with(".cmd"));
+            let (code, out, e) = crate::run_with_timeout({ c.arg("--version"); c }, None, 60).unwrap();
+            println!("{code} {} {e}", String::from_utf8_lossy(&out).trim());
+            assert_eq!(code, 0);
+        }
+    }
 }

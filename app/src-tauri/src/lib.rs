@@ -11,6 +11,13 @@ mod media;
 mod profiles;
 mod secrets;
 mod sessions;
+// Tests also run on Linux, against the real OpenSSH and lrzsz.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zmodem;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod winssh;
 mod settings;
 mod diag;
 mod vpn;
@@ -24,7 +31,7 @@ mod telemetry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Mutex, RwLock};
 use tauri::Manager;
 
 pub type Res<T> = Result<T, String>;
@@ -40,7 +47,7 @@ pub struct AppState {
     /// Short private directory for OpenSSH control sockets (path length limits).
     pub control_dir: PathBuf,
     pub sessions: Mutex<HashMap<String, sessions::Session>>,
-    pub asks: Mutex<HashMap<String, Arc<Mutex<std::process::Child>>>>,
+    pub asks: Mutex<HashMap<String, ai::Ask>>,
     pub cpu_prev: Mutex<HashMap<String, Vec<(u64, u64)>>>,
     pub settings: Mutex<settings::Settings>,
     pub profiles_lock: Mutex<()>,
@@ -258,9 +265,15 @@ pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if let Some(code) = zmodem::helper_main() {
+        std::process::exit(code);
+    }
     // Before any other thread starts: set_var is not thread-safe.
     #[cfg(unix)]
     adopt_login_path();
+    #[cfg(windows)]
+    platform::adopt_tool_path();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(vpn::plugin()).plugin(keyboard::plugin());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_opener::init());

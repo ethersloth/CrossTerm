@@ -149,9 +149,14 @@ export function TelemetryPanel() {
               <span className="k">Kernel</span>
               <span className="v" title={snap.kernel}>{[snap.kernel.split('-')[0], snap.arch].filter(Boolean).join(' · ')}</span>
               <span />
-              <span className="k">Load</span>
-              <span className="v">{snap.load.map((l) => l.toFixed(2)).join('  ')}</span>
-              <span />
+              {/* Windows has no load average. */}
+              {!snap.kernel.startsWith('Windows') && (
+                <>
+                  <span className="k">Load</span>
+                  <span className="v">{snap.load.map((l) => l.toFixed(2)).join('  ')}</span>
+                  <span />
+                </>
+              )}
               {snap.tempC != null && (
                 <>
                   <span className="k">CPU temp</span>

@@ -2,7 +2,9 @@
 //! the user's already-authenticated SSH session. Remote operations never
 //! prompt, never install anything and only use POSIX sh + coreutils/BusyBox.
 
-use crate::sessions::{master_alive, ssh_args, ssh_for};
+use crate::sessions::ssh_for;
+#[cfg(not(windows))]
+use crate::sessions::{master_alive, ssh_args};
 use crate::{err, inside, sq, AppState, Res};
 use serde::Serialize;
 use std::path::Path;
@@ -158,9 +160,17 @@ fn remote_path_ok(p: &str) -> Res<()> {
 /// Run a script on the target over the existing master connection.
 pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<u8>>, secs: u64) -> Res<(i32, Vec<u8>, String)> {
     let (cfg, name) = ssh_for(st, target)?;
-    if cfg!(windows) {
-        return Err("Remote files and metrics are not available on Windows yet: its OpenSSH cannot share the terminal's connection.".into());
+    #[cfg(windows)]
+    {
+        let command = format!("sh -c {}", sq(script));
+        return match crate::sessions::live(st, &cfg) {
+            crate::sessions::Live::Yes(c) => crate::winssh::exec_wait(c, command, stdin, secs),
+            crate::sessions::Live::External => Err(format!("{name} uses SSH settings (such as ProxyCommand or port forwarding) that CrossTerm leaves to Windows' ssh, which cannot share its connection for files and metrics.")),
+            crate::sessions::Live::No => Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login.")),
+        };
     }
+    #[cfg(not(windows))]
+    {
     if !master_alive(&cfg, &st.control_dir) {
         return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
     }
@@ -168,6 +178,7 @@ pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<
     // Always POSIX sh, whatever the login shell is (bash, fish, BusyBox ash...).
     cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(script)));
     crate::run_with_timeout(cmd, stdin, secs)
+    }
 }
 
 #[derive(Serialize)]
