@@ -20,7 +20,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 pub enum Backing {
-    Pty { master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync> },
+    /// `master` is taken once the child has exited (Windows, see `watch_exit`).
+    Pty { master: Option<Box<dyn MasterPty + Send>>, child: Box<dyn Child + Send + Sync> },
     /// `stop` ends the reader thread: a quiet serial port only ever times out,
     /// so without it the thread (and its fd, which holds the port lock) lives on.
     Serial { port: NativePort, stop: Arc<AtomicBool> },
@@ -95,9 +96,12 @@ pub fn missing_key(cfg: &SshCfg) -> Res<()> {
 pub fn ssh_args(cfg: &SshCfg, control: &Path, interactive: bool) -> Res<Vec<String>> {
     profiles::valid_host(&cfg.host)?;
     let mut a: Vec<String> = crate::platform::ssh_platform_args();
-    let ctl = format!("ControlPath={}", control.join("%C").display());
+    // Windows OpenSSH has no connection sharing: a control path makes it fail.
+    let ctl = if cfg!(windows) { "ControlPath=none".to_string() } else { format!("ControlPath={}", control.join("%C").display()) };
     a.extend(["-o".into(), ctl]);
-    if interactive {
+    if interactive && cfg!(windows) {
+        a.extend(["-o", "ControlMaster=no", "-o", "ServerAliveInterval=15"].map(String::from));
+    } else if interactive {
         a.extend(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ServerAliveInterval=15"].map(String::from));
     } else {
         a.extend(["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-T"].map(String::from));
@@ -284,6 +288,30 @@ fn start_helper(
         emit_xfer(&app, &sid, state, format!("{label}\n{note}"));
     });
     Ok(())
+}
+
+/// A Windows pseudoconsole stays open after its program exits, so the reader
+/// would wait forever. Close it then; the reader drains the last output, sees
+/// the end and reports the exit code.
+#[cfg(windows)]
+fn watch_exit(app: AppHandle, sid: String) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let master = {
+            let st = app.state::<AppState>();
+            let mut sessions = st.sessions.lock().unwrap();
+            match sessions.get_mut(&sid).map(|s| &mut s.backing) {
+                Some(Backing::Pty { master, child }) => match child.try_wait() {
+                    Ok(None) => continue,
+                    _ => master.take(),
+                },
+                _ => return,
+            }
+        };
+        // Outside the lock: closing waits until the reader has drained it.
+        drop(master);
+        return;
+    });
 }
 
 /// Reader loop shared by PTY and serial sessions.
@@ -510,13 +538,15 @@ pub fn ct_session_open(app: AppHandle, st: State<AppState>, req: OpenReq) -> Res
     st.sessions.lock().unwrap().insert(
         req.sid.clone(),
         Session {
-            backing: Backing::Pty { master: pair.master, child },
+            backing: Backing::Pty { master: Some(pair.master), child },
             writer: writer.clone(),
             profile_id: profile.map(|p| p.id),
             ssh,
             xfer: xfer.clone(),
         },
     );
+    #[cfg(windows)]
+    watch_exit(app.clone(), req.sid.clone());
     pump(app, req.sid, reader, log, false, cfg!(unix), writer, xfer, None);
     Ok(Opened { label, binary: false, logging: log_path })
 }
@@ -543,7 +573,8 @@ pub fn ct_session_write_bytes(st: State<AppState>, sid: String, b64: String) -> 
 pub fn ct_session_resize(st: State<AppState>, sid: String, cols: u16, rows: u16) -> Res<()> {
     let sessions = st.sessions.lock().unwrap();
     match sessions.get(&sid).map(|s| &s.backing) {
-        Some(Backing::Pty { master, .. }) => master
+        Some(Backing::Pty { master: None, .. }) => Ok(()),
+        Some(Backing::Pty { master: Some(master), .. }) => master
             .resize(PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 })
             .map_err(err),
         Some(Backing::Serial { .. }) => Ok(()),

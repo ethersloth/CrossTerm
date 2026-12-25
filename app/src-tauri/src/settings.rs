@@ -102,7 +102,7 @@ pub fn ct_settings_set(app: AppHandle, st: State<AppState>, settings: Settings) 
 
 #[tauri::command]
 pub fn ct_set_project_root(st: State<AppState>, dir: String) -> Res<String> {
-    let p = PathBuf::from(&dir).canonicalize().map_err(err)?;
+    let p = crate::canonical(std::path::Path::new(&dir)).map_err(err)?;
     if !p.is_dir() {
         return Err("not a folder".into());
     }

@@ -158,6 +158,9 @@ fn remote_path_ok(p: &str) -> Res<()> {
 /// Run a script on the target over the existing master connection.
 pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<u8>>, secs: u64) -> Res<(i32, Vec<u8>, String)> {
     let (cfg, name) = ssh_for(st, target)?;
+    if cfg!(windows) {
+        return Err("Remote files and metrics are not available on Windows yet: its OpenSSH cannot share the terminal's connection.".into());
+    }
     if !master_alive(&cfg, &st.control_dir) {
         return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
     }

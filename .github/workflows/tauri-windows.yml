@@ -1,0 +1,53 @@
+name: CrossTerm 2 Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-build]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - run: npm ci
+      - name: Build app and installer
+        run: npx tauri build --bundles nsis
+      - name: Check that the app starts
+        run: |
+          $app = Start-Process -FilePath src-tauri/target/release/crossterm2.exe -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "CrossTerm exited at startup with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id
+      - name: Collect files
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item src-tauri/target/release/crossterm2.exe out/CrossTerm.exe
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe out/
+          Copy-Item ../LICENSE out/LICENSE.txt
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrossTerm-2-windows-x64
+          path: app/out/
+          if-no-files-found: error
+      # Some tests drive a POSIX shell, so failures here are only informative.
+      - name: Unit tests
+        continue-on-error: true
+        working-directory: app/src-tauri
+        run: cargo test --release --lib
