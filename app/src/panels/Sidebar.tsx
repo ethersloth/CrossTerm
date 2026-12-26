@@ -31,6 +31,15 @@ function connect(open: 'local' | 'profile' | 'alias', target: string) {
   }
 }
 
+/** Open the profile dialog filled in from a ~/.ssh/config host. The host stays the alias, so OpenSSH
+ *  still applies that block's key, port, user and jump settings; once saved, the profile replaces the row. */
+function saveAliasAsProfile(alias: string) {
+  const p = blankProfile('ssh');
+  p.name = alias;
+  p.ssh.host = alias;
+  setState({ dialog: { kind: 'profile', profile: p } });
+}
+
 function ProfileRow({ p, live }: { p: Profile; live: boolean }) {
   const selected = useStore((s) => s.selectedConn === 'profile:' + p.id);
   // Colour marks a connection that is open somewhere (terminal or documents).
@@ -152,10 +161,21 @@ export function ConnectionsPanel({ grow }: { grow?: boolean }) {
                 style={sessStyle(aliasColour(h.alias))}
                 onClick={() => selectConnection('alias:' + h.alias)}
                 onDoubleClick={() => connect('alias', h.alias)}
-                title={`${h.user ? h.user + '@' : ''}${h.hostName} · double-click to connect`}
+                onContextMenu={(e) =>
+                  openMenu(e, [
+                    { header: h.alias },
+                    { label: 'Connect', onClick: () => connect('alias', h.alias) },
+                    { label: 'Save as Profile…', onClick: () => saveAliasAsProfile(h.alias) },
+                  ])
+                }
+                title={`${h.user ? h.user + '@' : ''}${h.hostName} · from ~/.ssh/config · double-click to connect, Save as profile to edit or move it`}
               >
                 <span className={`dot ${liveTarget('alias', h.alias) ? '' : 'off'}`} />
                 <span className="label">{h.alias}</span>
+                <span className="row-actions">
+                  <button className="iconbtn tiny" title="Connect" onClick={(e) => { e.stopPropagation(); connect('alias', h.alias); }}><IconPlay /></button>
+                  <button className="iconbtn tiny" title="Save as profile (to edit, move or pin it)" onClick={(e) => { e.stopPropagation(); saveAliasAsProfile(h.alias); }}><IconPlus /></button>
+                </span>
                 <span className="chip">SSH</span>
               </div>
             )),
