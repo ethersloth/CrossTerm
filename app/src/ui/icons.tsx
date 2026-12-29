@@ -34,3 +34,7 @@ export const IconChevron = base(<path d="M6 9l6 6 6-6" />);
 export const IconFileDoc = IconFile;
 export const IconKeyboard = base(<><rect x="2.5" y="6" width="19" height="12" rx="1.5" /><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6" /></>);
 export const IconKeyboardOff = base(<><rect x="2.5" y="6" width="19" height="12" rx="1.5" /><path d="M6 10h.01M9.5 10h.01M13 10h.01M9 14h6M3 3l18 18" /></>);
+export const IconDownload = base(<path d="M12 4v11M7 10l5 5 5-5M5 20h14" />);
+export const IconUpload = base(<path d="M12 15V4M7 9l5-5 5 5M5 20h14" />);
+export const IconTransfer = base(<path d="M8 4v14M4 14l4 4 4-4M16 20V6M12 10l4-4 4 4" />);
+export const IconPin = base(<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7" />);

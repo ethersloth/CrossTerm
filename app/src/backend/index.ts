@@ -206,7 +206,32 @@ export interface Opened {
   logging: string | null;
 }
 
-/** Progress of one upload job (one file at a time). */
+/** One entry a download would copy (see download.rs). */
+export interface DownloadPlanItem {
+  /** Path below the destination folder. */
+  rel: string;
+  remote: string;
+  size: number;
+  dir: boolean;
+  /** A file with this name is already in the destination. */
+  exists: boolean;
+}
+export interface DownloadPlan {
+  items: DownloadPlanItem[];
+  skipped: string[];
+  total: number;
+  files: number;
+}
+export type DownloadMode = 'new' | 'overwrite' | 'rename' | 'skip';
+export interface DownloadResult {
+  done: string[];
+  skipped: string[];
+  failed: string[];
+  cancelled: boolean;
+  bytes: number;
+}
+
+/** Progress of one upload or download job (one file at a time). */
 export interface UploadEvent {
   job: string;
   file: string;
@@ -355,13 +380,22 @@ export const backend = {
   remoteStat: (target: string, file: string) => invoke<RemoteStat>('ct_remote_stat', { target, file }),
   remoteOp: (target: string, op: RemoteOp, path: string, to?: string) => invoke<void>('ct_remote_op', { target, op, path, to: to ?? null }),
   remoteUpload: (job: string, target: string, dir: string, files: string[]) => invoke<string[]>('ct_remote_upload', { job, target, dir, files }),
-  uploadCancel: (job: string) => invoke<void>('ct_upload_cancel', { job }),
-  onUpload: (cb: (e: UploadEvent) => void) => sub<UploadEvent>('upload-progress', cb),
+  uploadCancel: (job: string) => invoke<void>('ct_transfer_cancel', { job }),
+  onTransfer: (cb: (e: UploadEvent) => void) => sub<UploadEvent>('transfer-progress', cb),
+  downloadPlan: (target: string, paths: string[], dest: string, rename?: string) =>
+    invoke<DownloadPlan>('ct_download_plan', { target, paths, dest, rename: rename ?? null }),
+  download: (job: string, target: string, dest: string, items: { rel: string; remote: string; dir: boolean; mode: DownloadMode }[]) =>
+    invoke<DownloadResult>('ct_download', { job, target, dest, items }),
+  openDownload: (path: string) => invoke<void>('ct_open_download', { path }),
+  revealPath: (path: string) => invoke<void>('ct_reveal_path', { path }),
+  localList: (dir: string) => invoke<RemoteListing>('ct_local_list', { dir }),
+  saveCopy: (path: string, content: string) => invoke<void>('ct_save_copy', { path, content }),
   git: () => invoke<GitInfo | null>('ct_git'),
 
   sys: () => invoke<SysSnapshot>('ct_sys'),
   remoteSys: (target: string) => invoke<SysSnapshot>('ct_remote_sys', { target }),
 
+  sshPrewarm: (kind: OpenKind, target: string) => invoke<boolean>('ct_ssh_prewarm', { kind, target }),
   open: (sid: string, kind: OpenKind, target: string, cols: number, rows: number) =>
     invoke<Opened>('ct_session_open', { req: { sid, kind, target, cols, rows } }),
   write: (sid: string, data: string) => invoke<void>('ct_session_write', { sid, data }),

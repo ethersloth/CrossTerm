@@ -7,6 +7,7 @@ mod ai;
 mod appearance;
 mod copilot;
 mod files;
+mod download;
 mod media;
 mod profiles;
 mod secrets;
@@ -314,6 +315,13 @@ pub fn run() {
             files::ct_remote_op,
             files::ct_remote_upload,
             files::ct_upload_cancel,
+            files::ct_local_list,
+            download::ct_download_plan,
+            download::ct_download,
+            download::ct_transfer_cancel,
+            download::ct_open_download,
+            download::ct_reveal_path,
+            download::ct_save_copy,
             settings::ct_settings_get,
             settings::ct_settings_set,
             settings::ct_set_project_root,
@@ -327,6 +335,7 @@ pub fn run() {
             profiles::ct_keys_missing,
             profiles::ct_keys_add,
             sessions::ct_session_open,
+            sessions::ct_ssh_prewarm,
             sessions::ct_session_write,
             sessions::ct_session_write_bytes,
             sessions::ct_session_resize,

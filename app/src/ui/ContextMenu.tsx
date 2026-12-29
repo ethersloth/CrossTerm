@@ -1,7 +1,7 @@
 // A small right-click menu. openMenu() from any handler; <ContextMenuHost/> draws it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-export type MenuItem = { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; hint?: string } | 'sep' | { header: string };
+export type MenuItem = { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; hint?: string; icon?: React.ReactNode } | 'sep' | { header: string };
 
 let show: ((m: { x: number; y: number; items: MenuItem[] } | null) => void) | null = null;
 
@@ -9,6 +9,20 @@ export function openMenu(e: React.MouseEvent, items: MenuItem[]) {
   e.preventDefault();
   e.stopPropagation();
   show?.({ x: e.clientX, y: e.clientY, items });
+}
+
+/** Opens a menu at a point (a second menu chosen from the first, or below a button). */
+export function openMenuAt(x: number, y: number, items: MenuItem[]) {
+  // After the current click finishes closing the first menu.
+  setTimeout(() => show?.({ x, y, items }), 0);
+}
+
+/** Opens a menu below a button that was clicked. */
+export function openMenuBelow(e: React.MouseEvent, items: MenuItem[]) {
+  e.preventDefault();
+  e.stopPropagation();
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  show?.({ x: r.left, y: r.bottom + 2, items });
 }
 
 export function ContextMenuHost() {
@@ -60,7 +74,8 @@ export function ContextMenuHost() {
         ) : 'header' in it ? (
           <div key={i} className="ctx-head">{it.header}</div>
         ) : (
-          <button key={i} role="menuitem" className={it.danger ? 'danger' : ''} disabled={it.disabled} title={it.hint} onClick={() => { setMenu(null); it.onClick(); }}>
+          <button key={i} role="menuitem" className={`${it.danger ? 'danger' : ''} ${it.icon ? 'has-icon' : ''}`} disabled={it.disabled} title={it.hint} onClick={() => { setMenu(null); it.onClick(); }}>
+            {it.icon && <span className="ctx-icon" aria-hidden="true">{it.icon}</span>}
             {it.label}
           </button>
         ),

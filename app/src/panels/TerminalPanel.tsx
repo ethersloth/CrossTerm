@@ -2,12 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend } from '../backend';
 import { errText, getState, notify, openSession, sessionBadge, sessionTheme, setState, updateSession, useStore, type Session } from '../store';
-import { applyTerminalAppearance, closeSession, ensureTerminal, focusTerminal, mountTerminal, reconnect, setPersistence, tabTitle } from '../term/manager';
+import { applyTerminalAppearance, closeSession, defaultTitle, disconnectSession, ensureTerminal, focusTerminal, mountTerminal, reconnect, setPersistence, tabTitle } from '../term/manager';
 import { CrtFx } from '../ui/CrtFx';
 import { themeById } from '../theme/themes';
 import { crtVars } from '../theme/appearance';
-import { cancelUpload, colourKeyForSession, connColour, dismissUpload, selectSession, sessStyle, targetHost, terminalMayFocus } from '../session';
-import { IconMonitor, IconPlus, IconSerial, IconSplit, IconTerminal, IconTrash } from '../ui/icons';
+import {
+  browseContext, browseSession, colourKeyForSession, connColour, duplicateSession, moveSession, moveToCommandCenter, openNewSession, renameSession, requestClose, selectSession, sessStyle, siblings,
+  targetHost, terminalMayFocus,
+} from '../session';
+import { ask, groupKey } from '../store';
+import { openMenu, openMenuAt, openMenuBelow, type MenuItem } from '../ui/ContextMenu';
+import { TransferBars } from './Transfers';
+import { IconFolder, IconMonitor, IconPlus, IconSerial, IconSplit, IconTerminal, IconTrash } from '../ui/icons';
 
 export function KindIcon({ kind }: { kind: Session['kind'] }) {
   if (kind === 'serial') return <IconSerial />;
@@ -127,72 +133,6 @@ function XferBar({ s }: { s: Session }) {
   );
 }
 
-const units = ['B', 'KB', 'MB', 'GB'];
-function bytes(n: number) {
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
-}
-function clock(sec: number) {
-  if (!isFinite(sec) || sec < 0) return '';
-  const s = Math.round(sec);
-  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-/** Upload progress bars for one connection (terminal and Remote browser). */
-export function UploadBars({ target }: { target: string | null | undefined }) {
-  const jobs = useStore((s) => s.uploads);
-  const mine = target ? jobs.filter((j) => j.target === target) : [];
-  if (!mine.length) return null;
-  return (
-    <>
-      {mine.map((j) => {
-        const pct = j.phase === 'done' ? 100 : j.total ? Math.min(100, (j.done / j.total) * 100) : 0;
-        // Speed over the last few seconds of confirmed bytes (needs 2 s of data).
-        const moving = j.samples.filter((x) => x.b > 0);
-        const first = moving[0];
-        const last = moving[moving.length - 1];
-        const rate = first && last && last.t - first.t >= 2000 ? ((last.b - first.b) * 1000) / (last.t - first.t) : 0;
-        const left = rate > 0 ? clock((j.total - j.done) / rate) : '';
-        const ended = j.phase === 'done' || j.phase === 'failed';
-        return (
-          <div key={j.job} className={`xfer-bar upload ${j.phase}`} role="status">
-            <span className="chip accent">UPLOAD</span>
-            <div className="upload-main">
-              <div className="upload-line">
-                {ended ? (
-                  <span className="upload-detail" title={j.detail}>{j.detail}</span>
-                ) : (
-                  <>
-                    <code>{j.file}</code>
-                    {j.count > 1 && <span className="muted"> ({j.index}/{j.count})</span>}
-                    <span className="muted"> → {j.label}:{j.display}</span>
-                  </>
-                )}
-              </div>
-              {!ended && (
-                <div className="upload-line">
-                  <div className="upload-track"><div className="upload-fill" style={{ width: `${pct}%` }} /></div>
-                  <span className="upload-stats">
-                    {j.phase === 'finishing' && j.done >= j.total
-                      ? 'checking…'
-                      : `${bytes(j.done)} / ${j.total ? bytes(j.total) : '…'}${rate > 0 ? ` · ${bytes(rate)}/s` : ''}${left ? ` · ${left} left` : ''}`}
-                  </span>
-                </div>
-              )}
-            </div>
-            {ended ? (
-              <button className="btn" onClick={() => dismissUpload(j.job)}>Dismiss</button>
-            ) : (
-              <button className="btn" onClick={() => cancelUpload(j.job)}>Cancel</button>
-            )}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
 function SessionStateBar({ s }: { s: Session }) {
   if (s.state !== 'closed' && s.state !== 'error') return null;
   return (
@@ -211,24 +151,150 @@ export function useSessColour(s: Session | null | undefined) {
   return useStore((st) => (s ? connColour(st, colourKeyForSession(s)) : ''));
 }
 
+/** Starts renaming a tab (from its menu); the tab shows an input. */
+export function startRename(sid: string) {
+  window.dispatchEvent(new CustomEvent('ct-rename-tab', { detail: sid }));
+}
+
+/** Reconnects one session in place; a live one is asked about first (its shell ends). */
+export function reconnectSession(sid: string) {
+  const st = getState();
+  const s = st.sessions.find((x) => x.sid === sid);
+  if (!s) return;
+  if (s.state !== 'connected' && s.state !== 'connecting') return reconnect(sid);
+  ask({
+    title: 'Reconnect session',
+    text: `Reconnect ${tabTitle(s)}?`,
+    detail: 'Its shell and anything running in it end; a new login starts in the same tab. Other sessions are not affected.',
+    actions: [
+      { label: 'Reconnect', kind: 'danger', run: () => { disconnectSession(sid); reconnect(sid); } },
+      { label: 'Cancel', run: () => {} },
+    ],
+  });
+}
+
+/** Move to Command Center; with every pane in use, asks which pane to replace. */
+export function sendToCommandCenter(sid: string, x: number, y: number) {
+  if (moveToCommandCenter(sid) !== false) return;
+  const st = getState();
+  openMenuAt(x, y, [
+    { header: 'Every pane is in use. Replace which one?' },
+    ...st.grid.map((g, i): MenuItem => {
+      const o = st.sessions.find((v) => v.sid === g);
+      return { label: `Pane ${i + 1}: ${o ? tabTitle(o) : 'empty'}`, onClick: () => moveToCommandCenter(sid, i), hint: 'The session there stays open; it only leaves the pane.' };
+    }),
+    'sep',
+    { label: 'Cancel', onClick: () => {} },
+  ]);
+}
+
+const canBrowse = (s: Session | undefined | null) => !!s && s.open !== 'setup' && (s.kind === 'local' || (s.kind === 'ssh' && !!s.remote));
+
+export function tabMenu(s: Session, x: number, y: number): MenuItem[] {
+  const st = getState();
+  const i = st.sessions.findIndex((v) => v.sid === s.sid);
+  const host = s.remote ? targetHost(st, s.remote) : '';
+  const live = s.state === 'connected' || s.state === 'connecting';
+  const others = st.sessions.filter((v) => v.sid !== s.sid).map((v) => v.sid);
+  return [
+    { header: `${defaultTitle(s)}${host ? ` · ${host}` : ''}` },
+    { label: 'Duplicate Session', onClick: () => duplicateSession(s.sid), disabled: s.open === 'setup', hint: 'A new, independent terminal on the same connection' },
+    { label: 'Rename Tab…', onClick: () => startRename(s.sid) },
+    { label: 'Browse Session Files', onClick: () => void browseSession(s.sid), disabled: !canBrowse(s) },
+    { label: st.grid.includes(s.sid) ? 'Show in Command Center' : 'Move to Command Center', onClick: () => sendToCommandCenter(s.sid, x, y) },
+    'sep',
+    { label: 'Move Tab Left', onClick: () => moveSession(s.sid, -1), disabled: i <= 0 },
+    { label: 'Move Tab Right', onClick: () => moveSession(s.sid, 1), disabled: i < 0 || i >= st.sessions.length - 1 },
+    { label: 'Reconnect Session', onClick: () => reconnectSession(s.sid), disabled: s.kind === 'serial' && live },
+    'sep',
+    { label: 'Close Tab', onClick: () => requestClose([s.sid], 'close') },
+    { label: 'Close Other Tabs', onClick: () => requestClose(others, 'close', true), disabled: !others.length },
+    { label: 'Disconnect Session', danger: true, onClick: () => requestClose([s.sid], 'disconnect'), disabled: !live || s.kind === 'serial' },
+  ];
+}
+
 function SessionTab({ s, active }: { s: Session; active: boolean }) {
   const themeClass = useSessionThemeClass(s);
   const colour = useSessColour(s);
   const host = useStore((st) => (s.remote ? targetHost(st, s.remote) : ''));
+  // Numbering depends on the other sessions of the connection.
+  const title = useStore(() => tabTitle(s));
+  const plain = useStore(() => defaultTitle(s));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => (e as CustomEvent<string>).detail === s.sid && setEditing(true);
+    window.addEventListener('ct-rename-tab', on);
+    return () => window.removeEventListener('ct-rename-tab', on);
+  }, [s.sid]);
+  const commit = (v: string | null) => {
+    if (v !== null) renameSession(s.sid, v);
+    setEditing(false);
+  };
   return (
     <div
       className={`tab ${active ? 'active' : ''} ${themeClass} ${colour ? 'sess-mark' : ''}`}
       style={sessStyle(colour)}
       onClick={() => selectSession(s.sid)}
-      title={s.error ?? `${tabTitle(s)}${host ? ` · ${host}` : ''} · ${s.state}`}
+      onDoubleClick={() => setEditing(true)}
+      onContextMenu={(e) => openMenu(e, tabMenu(s, e.clientX, e.clientY))}
+      title={s.error ?? `${title}${s.title ? `\n${plain}` : ''}${host ? ` · ${host}` : ''} · ${s.state}\nDouble-click to rename; right-click for more`}
     >
       <span className={`dot ${dotClass(s)}`} />
-      <span>{tabTitle(s)}</span>
+      {editing ? (
+        <input
+          className="tab-rename"
+          autoFocus
+          defaultValue={s.title ?? ''}
+          placeholder={plain}
+          aria-label="Tab name (empty for the default)"
+          onClick={(e) => e.stopPropagation()}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') commit(e.currentTarget.value);
+            if (e.key === 'Escape') commit(null);
+          }}
+          onBlur={(e) => commit(e.currentTarget.value)}
+        />
+      ) : (
+        <span>{title}</span>
+      )}
       <EnvBadge s={s} />
       {s.logging && <span className="chip" title={`Logging to ${s.logging}`}>LOG</span>}
-      <span className="close" title="Close session" onClick={(e) => { e.stopPropagation(); closeSession(s.sid); }}>✕</span>
+      <span className="close" title="Close session" onClick={(e) => { e.stopPropagation(); requestClose([s.sid], 'close'); }}>✕</span>
     </div>
   );
+}
+
+/** Connections offered by the + menu: profiles and ~/.ssh/config hosts, with their open session counts. */
+function connectionItems(): MenuItem[] {
+  const st = getState();
+  const count = (open: 'profile' | 'alias', target: string) => siblings(st, { open, target }).filter((v) => v.state === 'connected').length;
+  const n = (k: number) => (k ? ` (${k} open)` : '');
+  const profiled = new Set(st.profiles.filter((p) => p.kind === 'ssh').map((p) => p.ssh.host));
+  const aliases = (st.inventory?.ssh ?? []).filter((h) => !profiled.has(h.alias));
+  const items: MenuItem[] = [{ header: 'Open a new session of…' }];
+  for (const p of st.profiles) items.push({ label: `${p.name}${n(count('profile', p.id))}`, onClick: () => openNewSession('profile', p.id), hint: p.kind.toUpperCase() });
+  for (const h of aliases) items.push({ label: `${h.alias}${n(count('alias', h.alias))}`, onClick: () => openNewSession('alias', h.alias), hint: 'SSH · ~/.ssh/config' });
+  if (items.length === 1) items.push({ label: 'No saved connections yet', onClick: () => {}, disabled: true });
+  return items;
+}
+
+function newTerminalMenu(e: React.MouseEvent) {
+  const st = getState();
+  const a = st.sessions.find((v) => v.sid === st.activeSid);
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  if (!a) {
+    openMenuBelow(e, [{ label: 'New Local Terminal', onClick: () => openNewSession('local', '') }, 'sep', ...connectionItems()]);
+    return;
+  }
+  const same = (a.open === 'profile' || a.open === 'alias') ? a : null;
+  openMenuBelow(e, [
+    { header: 'New Terminal' },
+    ...(same ? [{ label: `New Session: ${a.label}`, onClick: () => openNewSession(same.open as 'profile' | 'alias', same.target), hint: `${siblings(st, same).length} open now` } as MenuItem] : []),
+    { label: 'New Local Terminal', onClick: () => openNewSession('local', '') },
+    { label: 'Select Saved Connection…', onClick: () => openMenuAt(r.left, r.bottom + 2, connectionItems()) },
+  ]);
 }
 
 export function SessionTabs({ extra }: { extra?: React.ReactNode }) {
@@ -240,8 +306,8 @@ export function SessionTabs({ extra }: { extra?: React.ReactNode }) {
       {sessions.length === 0 && <div className="tab active"><KindIcon kind="local" /> Terminal</div>}
       <div className="tab-actions">
         {extra}
-        <button className="iconbtn small" title="New local shell (Ctrl+Shift+T)" onClick={() => openSession('local', '')}><IconPlus /></button>
-        <button className="iconbtn small" title="Close active session" disabled={!activeSid} onClick={() => activeSid && closeSession(activeSid)}><IconTrash /></button>
+        <button className="iconbtn small" title="New terminal: another session of this connection, a local shell, or a saved connection (Ctrl+Shift+T: local shell)" onClick={newTerminalMenu}><IconPlus /></button>
+        <button className="iconbtn small" title="Close active session" disabled={!activeSid} onClick={() => activeSid && requestClose([activeSid], 'close')}><IconTrash /></button>
       </div>
     </div>
   );
@@ -261,7 +327,7 @@ export function TerminalPanel() {
         }
       />
       {active && <XferBar s={active} />}
-      {active?.kind === 'ssh' && <UploadBars target={active.remote} />}
+      {active?.kind === 'ssh' && <TransferBars target={active.remote} />}
       {active && <SessionStateBar s={active} />}
       {active ? (
         <TermView key={active.sid} sid={active.sid} focus />
@@ -312,6 +378,27 @@ function CellPicker({ index }: { index: number }) {
   );
 }
 
+/** Folder button of a Command Center pane: pins the file browser to that pane's session. */
+function PaneFolderButton({ s, pane }: { s: Session | undefined; pane: number }) {
+  const browsed = useStore((st) => browseContext(st)?.sid ?? null);
+  const shown = useStore((st) => (st.workspace === 'command-center' ? st.ccLeftTab : st.leftTab) === 'remote');
+  const ok = canBrowse(s);
+  const why = !s ? 'No session in this pane' : s.kind === 'serial' ? 'Serial connections have no file system to browse' : s.open === 'setup' ? 'Setup terminals have no files to browse' : '';
+  const on = ok && browsed === s!.sid && shown;
+  return (
+    <button
+      className={`iconbtn small cc-folder ${on ? 'on' : ''}`}
+      disabled={!ok}
+      aria-pressed={on}
+      aria-label={`Files of pane ${pane + 1}`}
+      title={ok ? `${s!.kind === 'local' ? 'Local' : 'Remote'} files of ${tabTitle(s!)} (Pane ${pane + 1}), in the panel at the bottom left${s!.kind === 'ssh' && s!.state !== 'connected' ? ' · disconnected' : ''}` : why}
+      onClick={() => s && void browseSession(s.sid)}
+    >
+      <IconFolder />
+    </button>
+  );
+}
+
 export function CommandCenter() {
   const grid = useStore((s) => s.grid);
   const sessions = useStore((s) => s.sessions);
@@ -340,15 +427,17 @@ export function CommandCenter() {
               <div className={`cc-head ${colours[i] ? 'sess-mark' : ''}`} style={sessStyle(colours[i])}>
                 <span className={`dot ${dotClass(s)}`} />
                 {s ? <KindIcon kind={s.kind} /> : null}
-                <span className="cc-title">{s ? tabTitle(s) : `Cell ${i + 1}`}</span>
+                <span className="cc-title" onContextMenu={(e) => s && openMenu(e, tabMenu(s, e.clientX, e.clientY))} title={s ? `Pane ${i + 1} · ${defaultTitle(s)}` : undefined}>{s ? tabTitle(s) : `Pane ${i + 1}`}</span>
                 <EnvBadge s={s} />
                 <span className="spacer" />
+                <PaneFolderButton s={s} pane={i} />
                 <CellPicker index={i} />
                 {s && (
                   <button className="iconbtn small" title="Remove from grid (session stays open)" onClick={() => setState((st) => ({ grid: st.grid.map((g, j) => (j === i ? null : g)) }))}>✕</button>
                 )}
               </div>
               {s && <XferBar s={s} />}
+              {s?.kind === 'ssh' && <TransferBars target={s.remote} />}
               {s && <SessionStateBar s={s} />}
               {s ? <TermView key={s.sid} sid={s.sid} /> : <div className="cc-empty">Choose a session or connection for this cell.</div>}
             </div>

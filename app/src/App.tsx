@@ -5,7 +5,8 @@ import { appClasses, appVars, autoScheme, effectiveTheme } from './theme/appeara
 import { fromStore } from './theme/custom';
 import { backend, blankProfile } from './backend';
 import { activeSession, getState, notify, openSession, sessionProfile, setAppearance, setState, useStore, type Workspace } from './store';
-import { CommandsPanel, ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
+import { ConnectionsPanel, ProjectPanel } from './panels/Sidebar';
+import { TransfersButton, TransfersPanel } from './panels/Transfers';
 import { EditorPanel } from './panels/EditorPanel';
 import { CommandCenter, EnvBadge, TerminalHost, TerminalPanel, useSessColour } from './panels/TerminalPanel';
 import { sessStyle } from './session';
@@ -147,6 +148,7 @@ function TitleBar() {
       </div>
       <div className="vsep" />
       <div style={{ display: 'flex', gap: 6 }}>
+        <TransfersButton />
         <button className="iconbtn" title="New local shell (Ctrl+Shift+T)" onClick={() => openSession('local', '')}><IconTerminal /></button>
         <button className="iconbtn" title="New connection profile (Ctrl+Shift+N)" onClick={() => setState({ dialog: { kind: 'profile', profile: blankProfile('ssh') } })}><IconPlus /></button>
         <button className="iconbtn" title="Command Center 2×2 (Ctrl+2)" onClick={() => setState((s) => ({ workspace: s.workspace === 'command-center' ? 'developer' : 'command-center' }))}><IconSplit /></button>
@@ -235,6 +237,34 @@ function DropPromptBar() {
   );
 }
 
+/** A question that needs an answer (close with unsaved work, existing download names, ...). */
+function ConfirmBar() {
+  const c = useStore((s) => s.confirm);
+  const [checked, setChecked] = useState(false);
+  useEffect(() => setChecked(false), [c]);
+  if (!c) return null;
+  const pick = (run: (checked: boolean) => void) => {
+    setState({ confirm: null });
+    run(checked);
+  };
+  return (
+    <div className="notice drop-prompt confirm-bar" role="alertdialog" aria-label={c.title}>
+      <div className="confirm-title">{c.title}</div>
+      <div><b>{c.text}</b></div>
+      {c.detail && c.detail.split('\n').map((l, i) => <div key={i} className="muted">{l}</div>)}
+      <div className="drop-actions">
+        {c.check && (
+          <label className="confirm-check"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> {c.check}</label>
+        )}
+        <span className="spacer" />
+        {c.actions.map((a, i) => (
+          <button key={a.label} className={`btn ${a.kind ?? ''}`} autoFocus={i === 0 && a.kind !== 'danger'} onClick={() => pick(a.run)}>{a.label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function RightTabs() {
   const tab = useStore((s) => s.rightTab);
   return (
@@ -301,6 +331,7 @@ export function App() {
           <CompactApp />
           <Notice />
           <DropPromptBar />
+          <ConfirmBar />
           <CrtFx />
         </div>
         <TerminalHost />
@@ -315,7 +346,7 @@ export function App() {
   let centerCol: React.ReactNode;
   let rightCol: React.ReactNode;
   if (workspace === 'command-center') {
-    leftCol = (<><ConnectionsPanel /><CommandsPanel /></>);
+    leftCol = (<><ConnectionsPanel /><ProjectPanel /></>);
     centerCol = <CommandCenter />;
     rightCol = (<><TelemetryPanel /><RightTabs /></>);
   } else if (workspace === 'serial') {
@@ -353,6 +384,8 @@ export function App() {
         </div>
         <Notice />
         <DropPromptBar />
+        <ConfirmBar />
+        <TransfersPanel />
         <StatusBar />
         <CrtFx />
       </div>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { backend } from '../backend';
 import { activeSession, errText, getState, newSid, notify, setState, useStore, type State } from '../store';
-import { colourKeyForSession, connColour, sessStyle, targetHost, targetLabel } from '../session';
+import { browseContext, colourKeyForSession, connColour, sessStyle, targetHost, targetLabel } from '../session';
 import { IS_ANDROID, refreshCwd, sendToSession, tabTitle } from '../term/manager';
 import { displayPath, getActiveFileText, getEditorSelection, proposeEdit } from './EditorPanel';
 import { splitAnswer } from '../util/parse';
@@ -162,9 +162,11 @@ function Body({ text, t }: { text: string; t?: Targets }) {
 function TargetStrip() {
   const t = useStore((s) => JSON.stringify(currentTargets(s)));
   const browse = useStore((s) => {
-    if (!s.remoteTarget) return '';
-    const d = s.remoteNav[s.remoteTarget]?.dir;
-    return `${targetLabel(s, s.remoteTarget)}${d ? `:${d}` : ''}`;
+    const c = browseContext(s);
+    if (!c) return '';
+    const d = s.remoteNav[c.key]?.dir;
+    const sess = c.sid ? s.sessions.find((x) => x.sid === c.sid) : null;
+    return `${sess ? tabTitle(sess) : targetLabel(s, c.target)}${d ? `:${d}` : ''}`;
   });
   const x: Targets = JSON.parse(t);
   const colour = useStore((s) => connColour(s, x.colourKey));
@@ -256,9 +258,10 @@ export function AssistantPanel({ embedded }: { embedded?: boolean }) {
     if (withCtx) {
       ctx.push(`Terminal session: ${targets.terminal}${targets.terminalHost ? ` on ${targets.terminalHost}` : ''}${targets.cwd ? `, folder ${targets.cwd}` : ', folder unknown'} (workstation ${s.info?.hostname})`);
       if (targets.file) ctx.push(`Open file belongs to: ${targets.fileHost}`);
-      if (s.remoteTarget) {
-        const d = s.remoteNav[s.remoteTarget]?.dir;
-        ctx.push(`Remote file browser shows: ${targetLabel(s, s.remoteTarget)} (${targetHost(s, s.remoteTarget)})${d ? ` at ${d}` : ''}`);
+      const bc = browseContext(s);
+      if (bc) {
+        const d = s.remoteNav[bc.key]?.dir;
+        ctx.push(`${bc.local ? 'Local' : 'Remote'} file browser shows: ${targetLabel(s, bc.target)} (${targetHost(s, bc.target)})${d ? ` at ${d}` : ''}`);
       }
       ctx.push('The terminal, the open file and the file browser may be on different machines; say which machine each suggestion is for.');
       ctx.push(`Project root: ${s.info?.projectRoot}`);

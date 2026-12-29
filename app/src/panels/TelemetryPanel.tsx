@@ -57,12 +57,25 @@ interface Hist {
 }
 
 /** Which machine the panel shows: the active SSH session's device, else this workstation. */
+/**
+ * One device, one polling loop: every session of a connection shares it, and
+ * it stays on the device while any of them is connected (a second session
+ * that is still connecting does not switch the panel away).
+ */
+function remoteOf(s: ReturnType<typeof getState>) {
+  const a = activeSession(s);
+  if (a?.kind !== 'ssh' || !a.remote) return null;
+  return s.sessions.some((x) => x.remote === a.remote && x.state === 'connected') ? a.remote : null;
+}
 function sourceOf(): { key: string; remote?: string; label: string } {
   const s = getState();
-  const a = activeSession(s);
-  if (a?.kind === 'ssh' && a.state === 'connected' && a.remote) return { key: a.remote, remote: a.remote, label: a.label };
+  const r = remoteOf(s);
+  if (r) return { key: r, remote: r, label: activeSession(s)!.label };
   return { key: 'local', label: s.info?.hostname ?? 'local' };
 }
+
+/** Last readings per device, so switching between sessions does not start the graphs over. */
+const cache = new Map<string, { hist: Hist; prev: SysSnapshot | null; snap: SysSnapshot | null }>();
 
 export function TelemetryPanel() {
   const [snap, setSnap] = useState<SysSnapshot | null>(null);
@@ -72,7 +85,7 @@ export function TelemetryPanel() {
   const srcKey = useRef('');
   const [net, setNet] = useState({ rx: 0, tx: 0 });
   const session = useStore((s) => activeSession(s));
-  const sourceKey = session?.kind === 'ssh' && session.state === 'connected' ? session.remote : 'local';
+  const sourceKey = useStore((s) => remoteOf(s) ?? 'local');
 
   useEffect(() => {
     let stop = false;
@@ -80,10 +93,12 @@ export function TelemetryPanel() {
     const tick = async () => {
       const src = sourceOf();
       if (src.key !== srcKey.current) {
+        if (srcKey.current) cache.set(srcKey.current, { hist: hist.current, prev: prev.current, snap: prev.current });
         srcKey.current = src.key;
-        hist.current = { cpu: [], mem: [], rx: [], tx: [] };
-        prev.current = null;
-        setSnap(null);
+        const c = cache.get(src.key);
+        hist.current = c?.hist ?? { cpu: [], mem: [], rx: [], tx: [] };
+        prev.current = c?.prev ?? null;
+        setSnap(c?.snap ?? null);
         setErr(null);
         setNet({ rx: 0, tx: 0 });
       }

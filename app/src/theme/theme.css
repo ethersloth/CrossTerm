@@ -1128,3 +1128,40 @@ input[type='checkbox']:focus-visible, input[type='range']:focus-visible, input[t
 .vpn-state.error { border-left-color: var(--bad); color: var(--bad); }
 .vpn-creds { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--frame-dim); border-radius: var(--radius); max-width: 420px; }
 .err-text { color: var(--bad); font-size: 12.5px; }
+
+/* ---------- sessions, file browser per session, transfers ---------- */
+/* Open sessions of a connection, beside its kind chip. */
+.sess-count { flex: none; min-width: 16px; padding: 0 4px; border-radius: 8px; text-align: center; font-size: 11px; line-height: 16px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); font-variant-numeric: tabular-nums; }
+.conn.selected .sess-count { color: var(--select-ink); border-color: var(--select-ink); }
+.tab .tab-rename { width: 14ch; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--accent); border-radius: 2px; padding: 0 4px; outline: none; }
+.cc-folder.on { color: var(--accent); border-color: var(--accent); box-shadow: 0 0 8px var(--frame-glow); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.chip.follow.pinned { color: var(--accent-2); border-color: var(--accent-2); }
+.ctx-menu button.has-icon { display: flex; align-items: center; gap: 8px; }
+.ctx-menu .ctx-icon { order: 2; margin-left: auto; display: inline-flex; color: var(--accent); }
+.ctx-menu button:hover .ctx-icon, .ctx-menu button:focus-visible .ctx-icon { color: inherit; }
+.ctx-menu button:disabled .ctx-icon { color: var(--muted); }
+.upload-fill.waiting { width: 30% !important; opacity: .5; animation: xfer-wait 1.4s ease-in-out infinite alternate; }
+@keyframes xfer-wait { from { margin-left: 0; } to { margin-left: 70%; } }
+@media (prefers-reduced-motion: reduce) { .upload-fill.waiting { animation: none; } }
+.xfer-bar.upload .chip { display: inline-flex; align-items: center; gap: 3px; }
+.xfer-bar.upload.cancelled { background: color-mix(in srgb, var(--muted) 8%, var(--panel)); }
+.xfer-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+/* Title-bar button and the Transfers list. */
+.transfers-btn { position: relative; }
+.transfers-btn.busy { color: var(--accent); border-color: var(--accent); }
+.transfers-btn.bad { color: var(--bad); }
+.transfers-btn .xfer-count { position: absolute; right: -6px; bottom: -6px; padding: 0 3px; font-size: 9.5px; line-height: 13px; border-radius: 6px; background: var(--accent); color: var(--panel); font-variant-numeric: tabular-nums; }
+.transfers-panel { position: fixed; top: 52px; right: 12px; z-index: 55; width: min(520px, 92vw); max-height: min(70vh, 640px); display: flex; flex-direction: column; background: var(--panel-raised); border: 1px solid var(--frame); border-radius: var(--radius); box-shadow: 0 6px 22px rgba(0, 0, 0, .45), 0 0 10px var(--frame-glow); }
+.transfers-list { overflow: auto; min-height: 0; }
+.transfers-list .xfer-bar.full { align-items: flex-start; flex-wrap: wrap; }
+.xfer-route { font-size: 12px; display: block; }
+.xfer-route .xfer-paths { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, monospace); font-size: 11px; }
+/* Questions in the bottom bar. */
+.notice.confirm-bar { max-width: min(640px, 92vw); z-index: 61; }
+.confirm-bar .confirm-title { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.confirm-bar .muted { color: var(--muted); font-size: 12px; }
+.confirm-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.transfers-list .xfer-bar.full .upload-main { flex: 1 1 calc(100% - 120px); }
+.transfers-list .xfer-bar.full .xfer-actions { flex: 1 0 100%; }
+.transfers-list .xfer-bar.full .upload-line { white-space: normal; }
+.transfers-list .xfer-bar.full .upload-detail { overflow-wrap: anywhere; }

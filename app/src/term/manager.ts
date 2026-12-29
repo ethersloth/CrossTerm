@@ -11,7 +11,7 @@ import { crtLevels, fontStack } from '../theme/appearance';
 import { backend } from '../backend';
 import { playEvent } from '../sound/sounds';
 import { cwdFromTitle } from '../util/parse';
-import { errText, getState, notify, sessionProfile, sessionTheme, setState, updateSession, type Session, type Theme } from '../store';
+import { errText, getState, groupKey, notify, sessionProfile, sessionTheme, setState, updateSession, type Session, type Theme } from '../store';
 
 export const xtermTheme = (id: Theme) => themeById(id).term;
 
@@ -336,8 +336,11 @@ export function ensureTerminal(s: Session) {
   } catch {
     /* not laid out yet */
   }
-  backend
-    .open(s.sid, s.open, s.target, Math.max(term.cols, 20), Math.max(term.rows, 5))
+  // SSH: start the shared connection outside this terminal first, so closing
+  // this tab later does not take the connection away from its other tabs.
+  const warm = s.kind === 'ssh' ? backend.sshPrewarm(s.open, s.target).catch(() => false) : Promise.resolve(false);
+  warm
+    .then(() => backend.open(s.sid, s.open, s.target, Math.max(term.cols, 20), Math.max(term.rows, 5)))
     .then((o) => {
       updateSession(s.sid, { state: 'connected', logging: o.logging, label: o.label });
       // A terminal to the AI host may have just made it reachable (login, host key).
@@ -407,6 +410,7 @@ export function closeSession(sid: string) {
       sessions,
       grid: s.grid.map((g) => (g === sid ? null : g)),
       activeSid: s.activeSid === sid ? (sessions.at(-1)?.sid ?? null) : s.activeSid,
+      fsPin: s.fsPin === sid ? null : s.fsPin,
     };
   });
 }
@@ -422,11 +426,45 @@ export function reconnect(sid: string) {
   ensureTerminal({ ...s, state: 'connecting' });
 }
 
+/** " #2" when more than one session of the connection exists (or this is not the first). */
+export function numSuffix(s: Session) {
+  if (!s.num || s.open === 'setup') return '';
+  const g = groupKey(s);
+  const many = s.num > 1 || getState().sessions.some((x) => x.sid !== s.sid && groupKey(x) === g);
+  return many ? ` #${s.num}` : '';
+}
+
+/** Tab title: the name the user gave it, else kind, connection and number (SSH: demos #2). */
 export function tabTitle(s: Session) {
-  if (s.kind === 'ssh') return `SSH: ${s.label}`;
-  if (s.kind === 'serial') return `Serial: ${s.label}`;
+  if (s.title) return s.title;
+  return defaultTitle(s);
+}
+
+/** The title without the user's name for it (tooltips, rename placeholder). */
+export function defaultTitle(s: Session) {
+  const n = numSuffix(s);
+  if (s.kind === 'ssh') return `SSH: ${s.label}${n}`;
+  if (s.kind === 'serial') return `Serial: ${s.label}${n}`;
   if (s.open === 'setup') return s.label;
-  return s.label === 'Local' ? 'Local: workstation' : `Local: ${s.label}`;
+  return s.label === 'Local' ? `Local: workstation${n}` : `Local: ${s.label}${n}`;
+}
+
+/** Connection name and number, no kind (demos #2), or the user's name for the tab. */
+export function sessionName(s: Session) {
+  return s.title || `${s.label}${numSuffix(s)}`;
+}
+
+/**
+ * Ends one session's connection but keeps its tab, buffer and grid cell, so
+ * it can be reconnected in place. Other sessions of the connection are untouched.
+ */
+export function disconnectSession(sid: string) {
+  const s = getState().sessions.find((x) => x.sid === sid);
+  if (!s || (s.state !== 'connected' && s.state !== 'connecting')) return;
+  backend.close(sid).catch(() => {});
+  live.get(sid)?.term.write('\r\n\x1b[2m[disconnected]\x1b[0m\r\n');
+  updateSession(sid, { state: 'closed', xfer: null });
+  monitorEvent(sid, 'Disconnected');
 }
 
 function reportCwd(sid: string, path: string) {

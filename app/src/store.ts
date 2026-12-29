@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { isThemeId, setCustomThemes, type ThemeId } from './theme/themes';
 import { loadAppearance, type Appearance } from './theme/appearance';
 import { fromStore } from './theme/custom';
+import { lowestFree } from './util/sessionKeys';
 import type { AiProvider, ConnectionInventory, GitInfo, InitInfo, OpenKind, Profile, RemoteListing, Settings, XferEvent } from './backend';
 
 export type Theme = ThemeId;
@@ -28,6 +29,13 @@ export interface Session {
    * reported by the shell itself (OSC 7, or a `user@host: dir` window title).
    */
   cwd?: { path: string; how: 'system' | 'shell' };
+  /**
+   * Number among the sessions of the same connection (#1, #2, ...): the lowest
+   * free one when it opened; it never changes while the session exists.
+   */
+  num?: number;
+  /** Name the user gave the tab. Display only: never used to find a session. */
+  title?: string;
 }
 
 /**
@@ -77,20 +85,34 @@ export interface RemoteNav {
   selected: string | null;
 }
 
-/** A running or finished upload, shown as a progress bar for its connection. */
-export interface UploadJob {
+/** A running or finished upload or download (the transfer manager and progress bars). */
+export interface TransferJob {
   job: string;
+  direction: 'up' | 'down';
+  /** Connection (persistent target) and its name. */
   target: string;
   label: string;
-  /** Destination folder as shown to the user. */
-  display: string;
+  /** The session it was started from (sid and its name then), if any. */
+  sid?: string;
+  session?: string;
+  /** Source and destination as shown to the user. */
+  from: string;
+  to: string;
   count: number;
   /** Current file (1-based), its name and bytes. */
   index: number;
   file: string;
   done: number;
   total: number;
-  phase: 'sending' | 'finishing' | 'done' | 'failed';
+  phase: 'queued' | 'preparing' | 'sending' | 'finishing' | 'done' | 'failed' | 'cancelled';
+  /** Bytes of the whole job, when known (downloads). */
+  grand?: number;
+  /** Cancel was pressed; the backend is stopping it. */
+  cancelling?: boolean;
+  /** Finished a while ago: only the Transfers list still shows it. */
+  quiet?: boolean;
+  /** Local files a download wrote. */
+  results?: string[];
   /** Recent (time, bytes of whole job) samples for the speed. */
   samples: { t: number; b: number }[];
   /** Bytes of files already finished in this job. */
@@ -110,6 +132,18 @@ export interface DropPrompt {
   display: string;
   files: string[];
 }
+
+/** A question shown in a bar at the bottom (never a blocking window). */
+export interface Confirm {
+  title: string;
+  text: string;
+  detail?: string;
+  /** An "apply to all" style checkbox; its value is passed to the actions. */
+  check?: string;
+  actions: { label: string; kind?: 'primary' | 'danger'; run: (checked: boolean) => void }[];
+}
+
+export type LeftTab = 'project' | 'remote' | 'commands';
 
 export type Dialog =
   | { kind: 'profile'; profile: Profile }
@@ -141,9 +175,16 @@ export interface State {
   language: string | null;
   providers: AiProvider[];
   provider: string | null;
-  leftTab: 'project' | 'remote';
+  /** Bottom-left panel tab: Developer Workspace and Command Center each keep their own. */
+  leftTab: LeftTab;
+  ccLeftTab: LeftTab;
   /** Connection the Remote file browser shows (persistent target, not a session id). */
   remoteTarget: string | null;
+  /**
+   * Session the file browser is pinned to (Folder button, Browse Session
+   * Files). While set, focusing other terminals does not move the browser.
+   */
+  fsPin: string | null;
   remoteNav: Record<string, RemoteNav>;
   /** Editor, terminal, connections and remote browser follow each other. */
   followSession: boolean;
@@ -153,7 +194,9 @@ export interface State {
   review: { key: string; proposed: string; source: string } | null;
   notice: { kind: 'error' | 'info'; text: string } | null;
   dropPrompt: DropPrompt | null;
-  uploads: UploadJob[];
+  transfers: TransferJob[];
+  transfersOpen: boolean;
+  confirm: Confirm | null;
 }
 
 const readJson = (key: string) => {
@@ -189,7 +232,9 @@ let state: State = {
   providers: [],
   provider: saved.provider ?? null,
   leftTab: 'project',
+  ccLeftTab: 'commands',
   remoteTarget: null,
+  fsPin: null,
   remoteNav: {},
   followSession: saved.followSession !== false,
   rightTab: saved.rightTab === 'media' ? 'media' : 'assistant',
@@ -197,7 +242,9 @@ let state: State = {
   review: null,
   notice: null,
   dropPrompt: null,
-  uploads: [],
+  transfers: [],
+  transfersOpen: false,
+  confirm: null,
 };
 
 const subs = new Set<() => void>();
@@ -285,18 +332,31 @@ export function openSession(open: OpenKind, target: string): string {
     remote = p.kind === 'ssh' ? p.id : undefined;
   }
   const sid = newSid();
+  // #1, #2, ...: the lowest number no open session of this connection uses.
+  const group = groupKey({ open, target });
+  const num = lowestFree(s.sessions.filter((x) => groupKey(x) === group).map((x) => x.num));
   setState((st) => {
     // Fill the first empty Command Center cell too.
     const grid = [...st.grid];
     const free = grid.indexOf(null);
     if (free >= 0) grid[free] = sid;
     return {
-      sessions: [...st.sessions, { sid, open, target, kind, label, remote, profileId, state: 'connecting' }],
+      sessions: [...st.sessions, { sid, open, target, kind, label, remote, profileId, state: 'connecting', num }],
       activeSid: sid,
       grid,
     };
   });
   return sid;
+}
+
+/** Sessions of one connection share this key (numbering, counts, "Open New Terminal Tab"). */
+export function groupKey(x: { open: OpenKind; target: string }) {
+  return x.open === 'setup' ? `setup:${x.target}` : `${x.open}:${x.target}`;
+}
+
+/** Shows a question in the bottom bar. */
+export function ask(c: Confirm) {
+  setState({ confirm: c });
 }
 
 export function activeSession(s: State = state) {

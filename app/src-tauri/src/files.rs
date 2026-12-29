@@ -150,7 +150,7 @@ pub fn ct_git(st: State<AppState>) -> Option<GitInfo> {
 
 // ---------- remote (SSH) ----------
 
-fn remote_path_ok(p: &str) -> Res<()> {
+pub(crate) fn remote_path_ok(p: &str) -> Res<()> {
     if p.is_empty() || p.len() > 4096 || p.contains(['\0', '\n', '\r']) {
         return Err("invalid remote path".into());
     }
@@ -167,6 +167,28 @@ pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<
     // Always POSIX sh, whatever the login shell is (bash, fish, BusyBox ash...).
     cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(script)));
     crate::run_with_timeout(cmd, stdin, secs)
+}
+
+/// Lists any folder on this computer for the file browser of a local
+/// terminal (absolute paths; empty = the home folder). Listing only: opening
+/// files in the editor stays limited to the project folder.
+#[tauri::command]
+pub fn ct_local_list(dir: String) -> Res<RemoteListing> {
+    let base = if dir.is_empty() { crate::home_dir().ok_or("no home folder")? } else { std::path::PathBuf::from(&dir) };
+    if !base.is_absolute() {
+        return Err("needs a full path".into());
+    }
+    let abs = std::fs::canonicalize(&base).map_err(|e| format!("cannot open {}: {e}", base.display()))?;
+    let mut entries: Vec<RemoteEntry> = std::fs::read_dir(&abs)
+        .map_err(|e| format!("cannot list {}: {e}", abs.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let p = e.path();
+            RemoteEntry { name: e.file_name().to_string_lossy().into_owned(), dir: p.is_dir(), path: p.to_string_lossy().into_owned() }
+        })
+        .collect();
+    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(RemoteListing { dir: abs.to_string_lossy().into_owned(), entries })
 }
 
 #[derive(Serialize)]
@@ -361,23 +383,23 @@ const MAX_UPLOAD: u64 = 4 * 1024 * 1024 * 1024;
 const UPLOAD_STALL_SECS: u64 = 60;
 
 /// Cancel flags of running uploads, by job id.
-static UPLOAD_JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>> =
+pub(crate) static UPLOAD_JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Progress of one upload job, emitted as `upload-progress`.
+/// Progress of one upload or download job, emitted as `transfer-progress`.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadEvent {
-    job: String,
+    pub(crate) job: String,
     /// File being sent (name only), its 1-based position and the file count.
-    file: String,
-    index: usize,
-    count: usize,
-    /// Bytes of this file confirmed on the device, and its size.
-    done: u64,
-    total: u64,
+    pub(crate) file: String,
+    pub(crate) index: usize,
+    pub(crate) count: usize,
+    /// Bytes of this file confirmed on the device (downloads: written here), and its size.
+    pub(crate) done: u64,
+    pub(crate) total: u64,
     /// sending | finishing | file-done | skipped
-    state: String,
+    pub(crate) state: String,
 }
 
 /// Remote side of one file: refuse existing names, write to a temporary
@@ -487,7 +509,7 @@ fn upload_one(app: &tauri::AppHandle, st: &AppState, target: &str, local: &Path,
             last_emit = std::time::Instant::now();
             ev.done = seen.1.min(ev.total);
             ev.state = if writer_done.load(Ordering::Relaxed) { "finishing" } else { "sending" }.into();
-            let _ = app.emit("upload-progress", ev.clone());
+            let _ = app.emit("transfer-progress", ev.clone());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -547,7 +569,7 @@ fn remote_upload(app: tauri::AppHandle, st: &AppState, job: String, target: Stri
         if let Some(why) = skip {
             problems.push(format!("{fname}: {why}"));
             ev.state = "skipped".into();
-            let _ = app.emit("upload-progress", ev);
+            let _ = app.emit("transfer-progress", ev);
             continue;
         }
         ev.total = meta.len();
@@ -558,7 +580,7 @@ fn remote_upload(app: tauri::AppHandle, st: &AppState, job: String, target: Stri
                 done.push(fname.to_string());
                 ev.done = ev.total;
                 ev.state = "file-done".into();
-                let _ = app.emit("upload-progress", ev);
+                let _ = app.emit("transfer-progress", ev);
             }
             Ok(Sent::Failed(e)) => problems.push(format!("{fname}: {e}")),
             Ok(Sent::Stopped(e)) => {
@@ -590,7 +612,7 @@ pub fn ct_upload_cancel(job: String) {
 }
 
 /// Runs a remote round trip off the main thread: they can take seconds.
-async fn blocking<T: Send + 'static>(app: tauri::AppHandle, f: impl FnOnce(&AppState) -> Res<T> + Send + 'static) -> Res<T> {
+pub(crate) async fn blocking<T: Send + 'static>(app: tauri::AppHandle, f: impl FnOnce(&AppState) -> Res<T> + Send + 'static) -> Res<T> {
     use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppState>())).await.map_err(err)?
 }

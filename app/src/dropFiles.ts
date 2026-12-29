@@ -18,7 +18,7 @@ import { sendToSession } from './term/manager';
 import { shellQuote, sshDropDir } from './util/parse';
 
 type Action =
-  | { kind: 'upload-remote'; target: string; dir: string; label: string }
+  | { kind: 'upload-remote'; target: string; dir: string; label: string; sid?: string }
   | { kind: 'upload-ssh'; s: Session; dir: string; display: string }
   | { kind: 'paste-local'; s: Session }
   | { kind: 'zmodem'; s: Session }
@@ -32,7 +32,7 @@ function actionAt(x: number, y: number): { el: HTMLElement | null; act: Action }
     const dir = hit.dataset.dropDir ?? '';
     if (!dir) return { el: hit, act: { kind: 'none', why: 'Open a folder first' } };
     if (hit.dataset.dropLive !== '1') return { el: hit, act: { kind: 'none', why: 'Not connected' } };
-    return { el: hit, act: { kind: 'upload-remote', target: hit.dataset.dropRemote, dir, label: targetLabel(st, hit.dataset.dropRemote) } };
+    return { el: hit, act: { kind: 'upload-remote', target: hit.dataset.dropRemote, dir, label: targetLabel(st, hit.dataset.dropRemote), sid: hit.dataset.dropSession || undefined } };
   }
   const s = st.sessions.find((x) => x.sid === hit.dataset.dropSid);
   if (!s || s.state !== 'connected') return { el: hit, act: { kind: 'none', why: 'This session is not connected' } };
@@ -74,7 +74,7 @@ function arm(el: HTMLElement | null, text: string, ok: boolean) {
 async function perform(act: Action, paths: string[]) {
   switch (act.kind) {
     case 'upload-remote':
-      await remoteUpload(act.target, act.dir, paths);
+      await remoteUpload(act.target, act.dir, paths, act.dir, act.sid);
       return;
     case 'upload-ssh':
       setState({
@@ -97,7 +97,7 @@ export async function confirmDrop() {
   const p = getState().dropPrompt;
   if (!p) return;
   setState({ dropPrompt: null });
-  await remoteUpload(p.target, p.dir, p.files, p.display);
+  await remoteUpload(p.target, p.dir, p.files, p.display, p.sid);
 }
 
 export function cancelDrop() {

@@ -6,6 +6,7 @@ import { contrast } from '../src/theme/colour';
 import { THEMES } from '../src/theme/themes';
 import { colourDistance, DISTINCT, resolveColours, sessionPalette, SESSION_SLOTS } from '../src/theme/sessionColors';
 import { cwdFromTitle, shellQuote, splitAnswer, sshDropDir } from '../src/util/parse';
+import { keyTarget, lowestFree, navKey } from '../src/util/sessionKeys';
 
 let failures = 0;
 let worst = Infinity;
@@ -72,6 +73,18 @@ eq(sshDropDir('~bob/x').dir, '.', '~user → home, not a literal ~bob folder');
 eq(shellQuote('/home/g/a.txt'), '/home/g/a.txt', 'plain path unquoted');
 eq(shellQuote("/tmp/it's here"), "'/tmp/it'\\''s here'", 'quote and apostrophe');
 eq(shellQuote('/tmp/$(rm -rf ~)'), "'/tmp/$(rm -rf ~)'", 'no expansion in dropped names');
+// File browser views are per session; remote calls go to the connection.
+const uuid = '3f2c9a1e-7b44-4c1d-9e0a-2b6f8d5c1a90';
+eq(navKey(uuid, 'smq1x2y3'), `${uuid}|smq1x2y3`, 'view key with session');
+eq(navKey(uuid, null), uuid, 'view key without session');
+eq(keyTarget(navKey(uuid, 'smq1x2y3')), uuid, 'profile target from view key');
+eq(keyTarget(navKey('alias:gw-demos', 'sa9')), 'alias:gw-demos', 'alias target from view key');
+eq(keyTarget('alias:gw-demos'), 'alias:gw-demos', 'target key unchanged');
+// Session numbers: the lowest free one; #1 stays #1 when #2 closes.
+eq(lowestFree([]), 1, 'first session is #1');
+eq(lowestFree([1, 2, 3]), 4, 'next after three');
+eq(lowestFree([1, 3]), 2, 'a closed #2 is reused');
+eq(lowestFree([undefined, 2]), 1, 'sessions from before numbering');
 if (failures) {
   console.log(`${failures} problem(s)`);
   process.exit(1);

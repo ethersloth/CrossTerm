@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+### Download remote files and folders
+- Right-click in the Remote browser (Ctrl/Shift-click for several) →
+  **Download to Local Machine…**. One file: Save As; otherwise a folder
+  dialog. Starts in the last folder that worked, else Downloads.
+- Existing names: Overwrite / Rename (`name (1).ext`) / Skip / Cancel, with
+  *apply to all*.
+- Streamed over the shared SSH connection (`cat`; no SFTP needed, so BusyBox
+  devices work) into a temporary `.ct2part` file that is renamed only when
+  complete; cancel, failures and 60 s stalls leave nothing behind.
+- Folders are copied recursively; links inside are not followed; pipes,
+  devices and unreadable files are reported as not copied; names that would
+  leave the chosen folder are refused. Disk full, permission and read-only
+  errors are named.
+
+### Transfer manager
+- Uploads and downloads share one list (⇅ in the title bar, with a count or
+  overall %): direction, connection and session, source and destination,
+  progress, speed, time left; Cancel, Retry, Open File, Show in Folder,
+  Dismiss, Clear finished. Bars also show above the terminal and in the
+  browser and fade from there 8 s after a transfer ends.
+
+### Several sessions per connection
+- Independent sessions of one profile or ssh-config host, numbered #1, #2, …;
+  rename tabs (double-click). New session from **+**, the connection menu or
+  **Duplicate Session**. Double-clicking a connection brings back its most
+  recent session instead of opening another.
+- Connection menu: Show Active Terminal, Open New Terminal Tab, Browse Remote
+  Files, its sessions, Disconnect All Sessions. Tab menu: Duplicate, Rename,
+  Browse Session Files, Show in / Move to Command Center, Move Left/Right,
+  Reconnect, Close, Close Other Tabs, Disconnect. Connection rows show how many
+  sessions are open.
+- Closing or disconnecting asks first when it would affect unsaved documents
+  or running transfers.
+- A remote document stays bound to the session it was opened through. If that
+  session is gone, saving asks: Reconnect, save through another session of the
+  same device, or save a local copy; it never switches silently.
+- Fix: closing the tab that opened a connection (or `exit` in it) no longer
+  drops the connection's other tabs and transfers when the host is reached
+  through ProxyJump/ProxyCommand. The shared connection is now started in the
+  background before the first terminal (keys/agent only; hosts that need a
+  password keep the previous behaviour).
+- Device metrics keep one poll per device; switching between sessions of the
+  same device keeps its graphs.
+
+### Command Center file browsing
+- A folder button on every pane header (before Switch) shows that pane's
+  session in the bottom-left browser, pinned to it: the device's files for SSH,
+  this computer's for a local shell. Disabled for empty and serial panes.
+- The browser keeps a folder per session, shows which session and pane it is
+  on, and has PINNED / FOLLOW. The left panel tabs are [project] [Remote or
+  Local] [Commands] in both workspaces.
+
 ### Drag and drop files from the desktop
 - Drop files on an **SSH terminal** to upload them to the folder the shell
   last reported (OSC 7 or the `user@host: dir` title; the home folder if it

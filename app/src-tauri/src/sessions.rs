@@ -134,6 +134,100 @@ pub fn master_alive(cfg: &SshCfg, control: &Path) -> bool {
     matches!(crate::run_with_timeout(cmd, None, 5), Ok((0, _, _)))
 }
 
+/// Prewarm args: a background master that never prompts and never takes a
+/// terminal. Same ControlPath as the sessions, so they attach to it.
+fn prewarm_args(cfg: &SshCfg, control: &Path) -> Res<Vec<String>> {
+    let mut a = ssh_args(cfg, control, false)?;
+    let host = a.pop().unwrap();
+    a.pop(); // "--"
+    for o in ["ControlMaster=no", "BatchMode=yes"] {
+        if let Some(i) = a.iter().position(|x| x == o) {
+            a.remove(i);
+            a.remove(i - 1);
+        }
+    }
+    a.retain(|x| x != "-T");
+    a.extend(
+        ["-o", "ControlMaster=yes", "-o", "ControlPersist=60", "-o", "ServerAliveInterval=15", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-N", "-f", "--"]
+            .map(String::from),
+    );
+    a.push(host);
+    Ok(a)
+}
+
+/// Start a connection's shared master outside any terminal, before its first
+/// session. A master started by a session's own `ssh` keeps its ProxyCommand
+/// or ProxyJump helper in that terminal's process group: closing the tab (or
+/// typing `exit`) hangs the helper up and drops every other session and
+/// transfer on the connection. Started here, in its own process session, the
+/// master outlives whichever tab opened it.
+///
+/// Never prompts. A host that needs a password, a key passphrase or a host-key
+/// answer fails here, and the first terminal becomes the master as before.
+/// Returns whether a master is running afterwards.
+#[tauri::command]
+pub async fn ct_ssh_prewarm(app: AppHandle, kind: String, target: String) -> Res<bool> {
+    crate::files::blocking(app, move |st| {
+        let cfg = match kind.as_str() {
+            "profile" => {
+                let p = profiles::find(st, &target)?;
+                if p.kind != "ssh" {
+                    return Ok(false);
+                }
+                p.ssh
+            }
+            "alias" => ssh_for(st, &format!("alias:{target}"))?.0,
+            _ => return Ok(false),
+        };
+        missing_key(&cfg)?;
+        prewarm(&cfg, &st.control_dir)
+    })
+    .await
+}
+
+#[cfg(unix)]
+fn prewarm(cfg: &SshCfg, control: &Path) -> Res<bool> {
+    use std::os::unix::process::CommandExt;
+    // One attempt at a time: two masters racing for one socket would leave
+    // the loser running as a plain, never-ending -N connection.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if master_alive(cfg, control) {
+        return Ok(true);
+    }
+    let mut cmd = std::process::Command::new(crate::platform::ssh_program());
+    cmd.args(prewarm_args(cfg, control)?);
+    crate::clean_command(&mut cmd);
+    // -f keeps the master's stdio: none of it may be a pipe we wait on.
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no Rust state.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(err)?;
+    // ssh -f exits once authenticated; the master carries on in the background.
+    let end = std::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        if let Some(st) = child.try_wait().map_err(err)? {
+            return Ok(st.success() && master_alive(cfg, control));
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(not(unix))]
+fn prewarm(_cfg: &SshCfg, _control: &Path) -> Res<bool> {
+    Ok(false)
+}
+
 pub fn ssh_for(st: &AppState, target: &str) -> Res<(SshCfg, String)> {
     if let Some(alias) = target.strip_prefix("alias:") {
         if !profiles::ssh_config_hosts().iter().any(|h| h.alias == alias) {
@@ -711,6 +805,10 @@ mod tests {
     #[test]
     fn ssh_args_put_host_after_double_dash() {
         let cfg = SshCfg { host: "dev.lan".into(), port: 2222, user: "root".into(), ..Default::default() };
+        let w = prewarm_args(&cfg, Path::new("/run/x")).unwrap();
+        assert!(w.windows(2).any(|p| p == ["-o", "ControlMaster=yes"]));
+        assert!(!w.iter().any(|x| x == "ControlMaster=no" || x == "-T"));
+        assert_eq!(&w[w.len() - 4..w.len() - 1], ["-N", "-f", "--"]);
         let a = ssh_args(&cfg, Path::new("/run/x"), false).unwrap();
         assert_eq!(&a[a.len() - 2..], &["--".to_string(), "dev.lan".to_string()]);
         assert!(a.windows(2).any(|w| w[0] == "-p" && w[1] == "2222"));
