@@ -74,7 +74,6 @@ function arm(el: HTMLElement | null, text: string, ok: boolean) {
 async function perform(act: Action, paths: string[]) {
   switch (act.kind) {
     case 'upload-remote':
-      notify(`Uploading ${paths.length} file(s) to ${act.label}:${act.dir}…`, 'info');
       await remoteUpload(act.target, act.dir, paths);
       return;
     case 'upload-ssh':
@@ -98,8 +97,7 @@ export async function confirmDrop() {
   const p = getState().dropPrompt;
   if (!p) return;
   setState({ dropPrompt: null });
-  notify(`Uploading ${p.files.length} file(s) to ${p.label}:${p.display}…`, 'info');
-  await remoteUpload(p.target, p.dir, p.files);
+  await remoteUpload(p.target, p.dir, p.files, p.display);
 }
 
 export function cancelDrop() {

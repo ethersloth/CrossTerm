@@ -9,7 +9,7 @@
 // Following only ever happens in response to a click, never from an effect, so
 // panels cannot set each other off in a loop.
 import { backend, type RemoteOp } from './backend';
-import { errText, getState, notify, openSession, setState, subscribe, type OpenFile, type RemoteNav, type Session, type State } from './store';
+import { errText, getState, notify, openSession, setState, subscribe, type OpenFile, type RemoteNav, type Session, type State, type UploadJob } from './store';
 import { focusTerminal, reconnect } from './term/manager';
 import { themeById } from './theme/themes';
 import { resolveColours, sessionPalette, SESSION_SLOTS } from './theme/sessionColors';
@@ -274,12 +274,56 @@ export async function remoteOp(target: string, op: RemoteOp, path: string, to?: 
   return true;
 }
 
-export async function remoteUpload(target: string, dir: string, files: string[]) {
+let uploadListening = false;
+function updateJob(job: string, f: (j: UploadJob) => Partial<UploadJob>) {
+  setState((s) => ({ uploads: s.uploads.map((j) => (j.job === job ? { ...j, ...f(j) } : j)) }));
+}
+function listenUploads() {
+  if (uploadListening) return;
+  uploadListening = true;
+  void backend.onUpload((e) => {
+    const now = Date.now();
+    updateJob(e.job, (j) => {
+      // A new file started: the previous one's bytes count as finished.
+      const before = e.index > j.index ? j.before + j.total : j.before;
+      const b = before + (e.state === 'skipped' ? 0 : e.done);
+      const samples = [...j.samples, { t: now, b }].filter((x) => now - x.t <= 8000);
+      return {
+        index: e.index, file: e.file, count: e.count, before,
+        done: e.state === 'skipped' ? 0 : e.done, total: e.state === 'skipped' ? 0 : e.total,
+        phase: e.state === 'finishing' ? 'finishing' : 'sending', samples,
+      };
+    });
+  });
+}
+
+/** Removes a finished upload's bar. */
+export function dismissUpload(job: string) {
+  setState((s) => ({ uploads: s.uploads.filter((j) => j.job !== job) }));
+}
+
+export function cancelUpload(job: string) {
+  backend.uploadCancel(job).catch((e) => notify(errText(e)));
+}
+
+/**
+ * Uploads files with a progress bar for the connection. `display` is the
+ * folder as the user knows it (e.g. ~/Desktop/workspace) when `dir` differs.
+ */
+export async function remoteUpload(target: string, dir: string, files: string[], display = dir) {
+  listenUploads();
   const label = targetLabel(getState(), target);
+  const job = `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const first = files[0]?.split(/[\\/]/).pop() ?? '';
+  setState((s) => ({
+    uploads: [...s.uploads, { job, target, label, display, count: files.length, index: 1, file: first, done: 0, total: 0, phase: 'sending', samples: [], before: 0 }],
+  }));
   try {
-    const done = await backend.remoteUpload(target, dir, files);
-    notify(`Uploaded ${done.length} file(s) to ${label}:${dir}`, 'info');
+    const done = await backend.remoteUpload(job, target, dir, files);
+    updateJob(job, (j) => ({ phase: 'done', done: j.total, detail: `Uploaded ${done.length} file(s) to ${label}:${display}` }));
+    window.setTimeout(() => dismissUpload(job), 5000);
   } catch (e) {
+    updateJob(job, () => ({ phase: 'failed', detail: errText(e) }));
     notify(`${label}: ${errText(e)}`);
   }
   if (getState().remoteNav[target]?.dir === dir) await loadRemote(target, dir);

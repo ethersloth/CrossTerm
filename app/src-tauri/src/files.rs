@@ -6,6 +6,8 @@ use crate::sessions::{master_alive, ssh_args, ssh_for};
 use crate::{err, inside, sq, AppState, Res};
 use serde::Serialize;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 use tauri::State;
@@ -354,40 +356,222 @@ fn remote_op(st: &AppState, target: String, op: String, path: String, to: String
     Ok(())
 }
 
-const MAX_UPLOAD: u64 = 256 * 1024 * 1024;
+const MAX_UPLOAD: u64 = 4 * 1024 * 1024 * 1024;
+/// An upload with no bytes arriving for this long is stopped.
+const UPLOAD_STALL_SECS: u64 = 60;
 
-/// Copies local files into a remote folder over the session; existing names are skipped.
-fn remote_upload(st: &AppState, target: String, dir: String, files: Vec<String>) -> Res<Vec<String>> {
+/// Cancel flags of running uploads, by job id.
+static UPLOAD_JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Progress of one upload job, emitted as `upload-progress`.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadEvent {
+    job: String,
+    /// File being sent (name only), its 1-based position and the file count.
+    file: String,
+    index: usize,
+    count: usize,
+    /// Bytes of this file confirmed on the device, and its size.
+    done: u64,
+    total: u64,
+    /// sending | finishing | file-done | skipped
+    state: String,
+}
+
+/// Remote side of one file: refuse existing names, write to a temporary
+/// name, and only rename it when exactly `size` bytes arrived. Anything else
+/// (cancel, dropped connection, full disk) removes the partial file.
+fn upload_script(dest: &str, size: u64) -> String {
+    let (d, t) = (sq(dest), sq(&format!("{dest}.ct2tmp")));
+    format!(
+        "if [ -e {d} ] || [ -L {d} ]; then echo 'already exists' >&2; exit 9; fi; \
+         trap \"rm -f -- {t}\" HUP INT TERM PIPE; \
+         cat > {t} || {{ rm -f {t}; echo 'cannot write here' >&2; exit 5; }}; \
+         n=$(wc -c < {t} | tr -d ' '); \
+         if [ \"$n\" != \"{size}\" ]; then rm -f {t}; echo \"incomplete: $n of {size} bytes arrived, nothing kept\" >&2; exit 6; fi; \
+         mv -- {t} {d}"
+    )
+}
+
+enum Sent {
+    Ok,
+    Failed(String),
+    Stopped(String),
+}
+
+/// Streams one file over the session while polling the device for how much has arrived.
+fn upload_one(app: &tauri::AppHandle, st: &AppState, target: &str, local: &Path, dest: &str, ev: &mut UploadEvent, cancel: &AtomicBool) -> Res<Sent> {
+    use std::io::{Read, Write};
+    use tauri::Emitter;
+    let (cfg, _) = ssh_for(st, target)?;
+    let mut cmd = Command::new(crate::platform::ssh_program());
+    cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(&upload_script(dest, ev.total))));
+    crate::clean_command(&mut cmd);
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(err)?;
+    let mut stdin = child.stdin.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    // The control master holds these pipes too, so they may stay open after
+    // the client is gone: read stderr on a thread and never wait on it for long.
+    let (err_tx, err_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = se.read_to_string(&mut s);
+        let _ = err_tx.send(s);
+    });
+    // Set when the transfer is stopped: the writer quits at its next chunk.
+    let halt = Arc::new(AtomicBool::new(false));
+    // Writer: local file → ssh. `written` runs ahead of the network by ssh's buffers.
+    let written = Arc::new(AtomicU64::new(0));
+    let writer_done = Arc::new(AtomicBool::new(false));
+    let mut file = std::fs::File::open(local).map_err(err)?;
+    let (w, wd, h) = (written.clone(), writer_done.clone(), halt.clone());
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        while !h.load(Ordering::Relaxed) {
+            match file.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stdin.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    w.fetch_add(n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        drop(stdin); // EOF: the remote cat finishes
+        wd.store(true, Ordering::Relaxed);
+    });
+    // Poller: size of the temporary file on the device = real progress.
+    let arrived = Arc::new(AtomicU64::new(0));
+    let stop_poll = Arc::new(AtomicBool::new(false));
+    {
+        let (a, sp, app2, target2) = (arrived.clone(), stop_poll.clone(), app.clone(), target.to_string());
+        let probe = format!("wc -c < {} 2>/dev/null || echo 0", sq(&format!("{dest}.ct2tmp")));
+        std::thread::spawn(move || {
+            use tauri::Manager;
+            while !sp.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                if sp.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok((0, out, _)) = remote_exec(&app2.state::<AppState>(), &target2, &probe, None, 8) {
+                    if let Ok(n) = String::from_utf8_lossy(&out).trim().parse::<u64>() {
+                        a.fetch_max(n, Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+    }
+    let mut last_change = std::time::Instant::now();
+    let mut last_seen = (0u64, 0u64);
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let outcome = loop {
+        if let Some(status) = child.try_wait().map_err(err)? {
+            break if status.success() { Sent::Ok } else { Sent::Failed(String::new()) };
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            break Sent::Stopped("cancelled".into());
+        }
+        let seen = (written.load(Ordering::Relaxed), arrived.load(Ordering::Relaxed));
+        if seen != last_seen {
+            last_seen = seen;
+            last_change = std::time::Instant::now();
+        } else if last_change.elapsed().as_secs() >= UPLOAD_STALL_SECS {
+            let _ = child.kill();
+            break Sent::Stopped(format!("no data moved for {UPLOAD_STALL_SECS} s, stopped"));
+        }
+        if last_emit.elapsed().as_millis() >= 250 {
+            last_emit = std::time::Instant::now();
+            ev.done = seen.1.min(ev.total);
+            ev.state = if writer_done.load(Ordering::Relaxed) { "finishing" } else { "sending" }.into();
+            let _ = app.emit("upload-progress", ev.clone());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    halt.store(true, Ordering::Relaxed);
+    stop_poll.store(true, Ordering::Relaxed);
+    let _ = child.wait();
+    let e = err_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default();
+    Ok(match outcome {
+        Sent::Failed(_) => Sent::Failed(match e.trim().lines().last() {
+            Some(l) if !l.is_empty() => l.to_string(),
+            // ssh says nothing when the connection drops (keepalive timeout).
+            _ => "the connection was lost before it finished; the partial copy is not kept".into(),
+        }),
+        other => other,
+    })
+}
+
+/// Copies local files into a remote folder over the session, one at a time,
+/// with progress events. Existing names are skipped, never overwritten.
+fn remote_upload(app: tauri::AppHandle, st: &AppState, job: String, target: String, dir: String, files: Vec<String>) -> Res<Vec<String>> {
+    use tauri::Emitter;
+    crate::valid_id(&job)?;
     remote_path_ok(&dir)?;
+    let (cfg, name) = ssh_for(st, &target)?;
+    if !master_alive(&cfg, &st.control_dir) {
+        return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    UPLOAD_JOBS.lock().unwrap().insert(job.clone(), cancel.clone());
     let mut done = vec![];
     let mut problems = vec![];
-    for f in files {
-        let local = Path::new(&f);
-        let Some(name) = local.file_name().and_then(|n| n.to_str()) else { continue };
-        let meta = std::fs::metadata(local).map_err(err)?;
-        if meta.is_dir() {
-            problems.push(format!("{name}: folders are not uploaded (files only)"));
+    let count = files.len();
+    for (i, f) in files.iter().enumerate() {
+        let local = Path::new(f);
+        let Some(fname) = local.file_name().and_then(|n| n.to_str()) else { continue };
+        let mut ev = UploadEvent { job: job.clone(), file: fname.into(), index: i + 1, count, done: 0, total: 0, state: "sending".into() };
+        if cancel.load(Ordering::Relaxed) {
+            problems.push(format!("{fname}: cancelled"));
             continue;
         }
-        let size = meta.len();
-        if size > MAX_UPLOAD {
-            problems.push(format!("{name}: larger than 256 MiB"));
+        let meta = match std::fs::metadata(local) {
+            Ok(m) => m,
+            Err(e) => {
+                problems.push(format!("{fname}: {e}"));
+                continue;
+            }
+        };
+        let skip = if meta.is_dir() {
+            Some("folders are not uploaded (files only)")
+        } else if !meta.is_file() {
+            Some("not a regular file (pipe, device or socket)")
+        } else if meta.len() > MAX_UPLOAD {
+            Some("larger than 4 GiB")
+        } else {
+            None
+        };
+        if let Some(why) = skip {
+            problems.push(format!("{fname}: {why}"));
+            ev.state = "skipped".into();
+            let _ = app.emit("upload-progress", ev);
             continue;
         }
-        let dest = if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") };
-        let (d, t) = (sq(&dest), sq(&format!("{dest}.ct2tmp")));
-        let script = format!(
-            "if [ -e {d} ] || [ -L {d} ]; then echo 'already exists' >&2; exit 9; fi; \
-             cat > {t} || {{ rm -f {t}; echo 'cannot write here' >&2; exit 5; }}; mv -- {t} {d}"
-        );
-        let bytes = std::fs::read(local).map_err(err)?;
-        let secs = 60 + size / (512 * 1024);
-        match remote_exec(st, &target, &script, Some(bytes), secs) {
-            Ok((0, _, _)) => done.push(name.to_string()),
-            Ok((_, _, e)) => problems.push(format!("{name}: {}", e.trim())),
-            Err(e) => return Err(e),
+        ev.total = meta.len();
+        let dest = if dir.ends_with('/') { format!("{dir}{fname}") } else { format!("{dir}/{fname}") };
+        let r = upload_one(&app, st, &target, local, &dest, &mut ev, &cancel);
+        match r {
+            Ok(Sent::Ok) => {
+                done.push(fname.to_string());
+                ev.done = ev.total;
+                ev.state = "file-done".into();
+                let _ = app.emit("upload-progress", ev);
+            }
+            Ok(Sent::Failed(e)) => problems.push(format!("{fname}: {e}")),
+            Ok(Sent::Stopped(e)) => {
+                problems.push(format!("{fname}: {e}"));
+                if e == "cancelled" {
+                    // The rest of the batch is cancelled too.
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(e) => problems.push(format!("{fname}: {e}")),
         }
     }
+    UPLOAD_JOBS.lock().unwrap().remove(&job);
     if !problems.is_empty() {
         return Err(format!(
             "{}{}",
@@ -396,6 +580,13 @@ fn remote_upload(st: &AppState, target: String, dir: String, files: Vec<String>)
         ));
     }
     Ok(done)
+}
+
+#[tauri::command]
+pub fn ct_upload_cancel(job: String) {
+    if let Some(c) = UPLOAD_JOBS.lock().unwrap().get(&job) {
+        c.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Runs a remote round trip off the main thread: they can take seconds.
@@ -438,8 +629,9 @@ pub async fn ct_remote_op(app: tauri::AppHandle, target: String, op: String, pat
 }
 
 #[tauri::command]
-pub async fn ct_remote_upload(app: tauri::AppHandle, target: String, dir: String, files: Vec<String>) -> Res<Vec<String>> {
-    blocking(app, move |st| remote_upload(st, target, dir, files)).await
+pub async fn ct_remote_upload(app: tauri::AppHandle, job: String, target: String, dir: String, files: Vec<String>) -> Res<Vec<String>> {
+    let handle = app.clone();
+    blocking(app, move |st| remote_upload(handle, st, job, target, dir, files)).await
 }
 
 #[cfg(test)]
@@ -455,6 +647,41 @@ mod tests {
         // Folders only when empty; never rm -r.
         let d = op_script("delete", "/data", "").unwrap();
         assert!(d.contains("rmdir -- '/data'") && !d.contains("rm -r"));
+    }
+
+    /// The upload script under sh: full data is kept, short data and existing names are not.
+    #[cfg(unix)]
+    #[test]
+    fn upload_script_keeps_only_complete_files() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ct2-upload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("it's a file.bin").to_string_lossy().to_string();
+        let run = |data: &[u8], size: u64| {
+            let mut c = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(upload_script(&dest, size))
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(data).unwrap();
+            let o = c.wait_with_output().unwrap();
+            (o.status.code(), String::from_utf8_lossy(&o.stderr).to_string())
+        };
+        // Cut short (e.g. connection dropped): nothing kept, no temp file left.
+        let (code, e) = run(b"half", 8);
+        assert_eq!(code, Some(6), "{e}");
+        assert!(!Path::new(&dest).exists() && !Path::new(&format!("{dest}.ct2tmp")).exists());
+        // Complete: renamed into place.
+        assert_eq!(run(b"complete", 8).0, Some(0));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete");
+        // Existing name: refused, content unchanged.
+        let (code, e) = run(b"overwrite", 9);
+        assert_eq!(code, Some(9), "{e}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"complete");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

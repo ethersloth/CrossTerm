@@ -6,7 +6,7 @@ import { applyTerminalAppearance, closeSession, ensureTerminal, focusTerminal, m
 import { CrtFx } from '../ui/CrtFx';
 import { themeById } from '../theme/themes';
 import { crtVars } from '../theme/appearance';
-import { colourKeyForSession, connColour, selectSession, sessStyle, targetHost, terminalMayFocus } from '../session';
+import { cancelUpload, colourKeyForSession, connColour, dismissUpload, selectSession, sessStyle, targetHost, terminalMayFocus } from '../session';
 import { IconMonitor, IconPlus, IconSerial, IconSplit, IconTerminal, IconTrash } from '../ui/icons';
 
 export function KindIcon({ kind }: { kind: Session['kind'] }) {
@@ -127,6 +127,72 @@ function XferBar({ s }: { s: Session }) {
   );
 }
 
+const units = ['B', 'KB', 'MB', 'GB'];
+function bytes(n: number) {
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+function clock(sec: number) {
+  if (!isFinite(sec) || sec < 0) return '';
+  const s = Math.round(sec);
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Upload progress bars for one connection (terminal and Remote browser). */
+export function UploadBars({ target }: { target: string | null | undefined }) {
+  const jobs = useStore((s) => s.uploads);
+  const mine = target ? jobs.filter((j) => j.target === target) : [];
+  if (!mine.length) return null;
+  return (
+    <>
+      {mine.map((j) => {
+        const pct = j.phase === 'done' ? 100 : j.total ? Math.min(100, (j.done / j.total) * 100) : 0;
+        // Speed over the last few seconds of confirmed bytes (needs 2 s of data).
+        const moving = j.samples.filter((x) => x.b > 0);
+        const first = moving[0];
+        const last = moving[moving.length - 1];
+        const rate = first && last && last.t - first.t >= 2000 ? ((last.b - first.b) * 1000) / (last.t - first.t) : 0;
+        const left = rate > 0 ? clock((j.total - j.done) / rate) : '';
+        const ended = j.phase === 'done' || j.phase === 'failed';
+        return (
+          <div key={j.job} className={`xfer-bar upload ${j.phase}`} role="status">
+            <span className="chip accent">UPLOAD</span>
+            <div className="upload-main">
+              <div className="upload-line">
+                {ended ? (
+                  <span className="upload-detail" title={j.detail}>{j.detail}</span>
+                ) : (
+                  <>
+                    <code>{j.file}</code>
+                    {j.count > 1 && <span className="muted"> ({j.index}/{j.count})</span>}
+                    <span className="muted"> → {j.label}:{j.display}</span>
+                  </>
+                )}
+              </div>
+              {!ended && (
+                <div className="upload-line">
+                  <div className="upload-track"><div className="upload-fill" style={{ width: `${pct}%` }} /></div>
+                  <span className="upload-stats">
+                    {j.phase === 'finishing' && j.done >= j.total
+                      ? 'checking…'
+                      : `${bytes(j.done)} / ${j.total ? bytes(j.total) : '…'}${rate > 0 ? ` · ${bytes(rate)}/s` : ''}${left ? ` · ${left} left` : ''}`}
+                  </span>
+                </div>
+              )}
+            </div>
+            {ended ? (
+              <button className="btn" onClick={() => dismissUpload(j.job)}>Dismiss</button>
+            ) : (
+              <button className="btn" onClick={() => cancelUpload(j.job)}>Cancel</button>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function SessionStateBar({ s }: { s: Session }) {
   if (s.state !== 'closed' && s.state !== 'error') return null;
   return (
@@ -195,6 +261,7 @@ export function TerminalPanel() {
         }
       />
       {active && <XferBar s={active} />}
+      {active?.kind === 'ssh' && <UploadBars target={active.remote} />}
       {active && <SessionStateBar s={active} />}
       {active ? (
         <TermView key={active.sid} sid={active.sid} focus />

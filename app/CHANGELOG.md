@@ -11,9 +11,19 @@
 - Drop on a **local terminal** to type the shell-quoted paths at the prompt
   (no Enter).
 - **Serial**: dropped files go out with ZModem when the device is waiting (rz).
-- Uploads never overwrite existing names; folders are skipped (files only),
-  256 MiB per file. The drop target is outlined with what will happen while
-  you drag. Desktop builds only.
+- Uploads never overwrite existing names; folders, pipes and devices are
+  skipped (files only). The drop target is outlined with what will happen
+  while you drag. Desktop builds only.
+
+### Upload progress
+- Uploads (drag and drop, or Upload Files Here… in Remote) show a progress
+  bar above the terminal and in the Remote browser: file, n of m, bytes
+  confirmed on the device, speed, time left, and Cancel.
+- Files are streamed instead of read into memory; the limit is now 4 GiB.
+- No fixed time limit any more (slow links used to time out partway): an
+  upload stops only when no data moves for 60 s.
+- A file only gets its real name when exactly the right number of bytes
+  arrived; a cancelled, stalled or dropped upload leaves nothing behind.
 
 ### Network diagnostics
 - New dialog (pulse button): ping, traceroute, DNS lookup, TCP port check and

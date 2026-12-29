@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { UploadBars } from './TerminalPanel';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { backend, blankProfile, type FsEntry, type Profile, type RemoteListing } from '../backend';
 import { activeSession, errText, getState, notify, openSession, sessionProfile, setState, useStore } from '../store';
@@ -470,6 +471,7 @@ function RemoteBrowser() {
           <button className="btn tiny" onClick={() => setEdit(null)}>Cancel</button>
         </div>
       )}
+      <UploadBars target={target} />
       <div className={`remote-list ${live ? '' : 'stale'}`} ref={list} onScroll={(e) => remoteScroll.set(scrollKey, e.currentTarget.scrollTop)}>
         {nav?.listing && (
           <>

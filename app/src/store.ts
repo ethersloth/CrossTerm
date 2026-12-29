@@ -77,6 +77,27 @@ export interface RemoteNav {
   selected: string | null;
 }
 
+/** A running or finished upload, shown as a progress bar for its connection. */
+export interface UploadJob {
+  job: string;
+  target: string;
+  label: string;
+  /** Destination folder as shown to the user. */
+  display: string;
+  count: number;
+  /** Current file (1-based), its name and bytes. */
+  index: number;
+  file: string;
+  done: number;
+  total: number;
+  phase: 'sending' | 'finishing' | 'done' | 'failed';
+  /** Recent (time, bytes of whole job) samples for the speed. */
+  samples: { t: number; b: number }[];
+  /** Bytes of files already finished in this job. */
+  before: number;
+  detail?: string;
+}
+
 /** Files dropped on an SSH terminal, waiting for the user to confirm the destination. */
 export interface DropPrompt {
   sid: string;
@@ -132,6 +153,7 @@ export interface State {
   review: { key: string; proposed: string; source: string } | null;
   notice: { kind: 'error' | 'info'; text: string } | null;
   dropPrompt: DropPrompt | null;
+  uploads: UploadJob[];
 }
 
 const readJson = (key: string) => {
@@ -175,6 +197,7 @@ let state: State = {
   review: null,
   notice: null,
   dropPrompt: null,
+  uploads: [],
 };
 
 const subs = new Set<() => void>();

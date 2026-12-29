@@ -206,6 +206,18 @@ export interface Opened {
   logging: string | null;
 }
 
+/** Progress of one upload job (one file at a time). */
+export interface UploadEvent {
+  job: string;
+  file: string;
+  index: number;
+  count: number;
+  /** Bytes of this file confirmed on the device, and its size. */
+  done: number;
+  total: number;
+  state: 'sending' | 'finishing' | 'file-done' | 'skipped';
+}
+
 export interface XferEvent {
   state: 'receiving' | 'sending' | 'upload-request' | 'done' | 'failed';
   detail: string;
@@ -342,7 +354,9 @@ export const backend = {
   /** Who answers for the connection, and a file's mtime (pass '' for no file). */
   remoteStat: (target: string, file: string) => invoke<RemoteStat>('ct_remote_stat', { target, file }),
   remoteOp: (target: string, op: RemoteOp, path: string, to?: string) => invoke<void>('ct_remote_op', { target, op, path, to: to ?? null }),
-  remoteUpload: (target: string, dir: string, files: string[]) => invoke<string[]>('ct_remote_upload', { target, dir, files }),
+  remoteUpload: (job: string, target: string, dir: string, files: string[]) => invoke<string[]>('ct_remote_upload', { job, target, dir, files }),
+  uploadCancel: (job: string) => invoke<void>('ct_upload_cancel', { job }),
+  onUpload: (cb: (e: UploadEvent) => void) => sub<UploadEvent>('upload-progress', cb),
   git: () => invoke<GitInfo | null>('ct_git'),
 
   sys: () => invoke<SysSnapshot>('ct_sys'),

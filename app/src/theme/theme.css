@@ -605,6 +605,16 @@ input[type='color'] { width: 44px; height: 26px; background: transparent; border
 }
 .xfer-bar.failed, .xfer-bar.closed { background: color-mix(in srgb, var(--warn) 7%, var(--panel)); }
 .xfer-bar code { font-size: 12px; }
+.xfer-bar.upload { align-items: center; }
+.xfer-bar.upload.done { background: color-mix(in srgb, var(--good) 7%, var(--panel)); }
+.upload-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.upload-line { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upload-line .muted, .upload-stats { color: var(--muted); font-size: 12px; }
+.upload-detail { overflow: hidden; text-overflow: ellipsis; }
+.upload-track { flex: 1; min-width: 60px; height: 6px; border-radius: 3px; background: var(--seg-off); overflow: hidden; }
+.upload-fill { height: 100%; background: var(--accent); transition: width 0.25s linear; }
+.upload-stats { flex: none; font-variant-numeric: tabular-nums; }
+.remote-browser .xfer-bar.upload { flex-wrap: wrap; padding: 6px 8px; }
 
 /* command center */
 .cc-grid { flex: 1; min-height: 0; display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 8px; padding: 8px; }

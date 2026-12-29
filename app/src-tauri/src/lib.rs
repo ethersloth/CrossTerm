@@ -313,6 +313,7 @@ pub fn run() {
             files::ct_remote_stat,
             files::ct_remote_op,
             files::ct_remote_upload,
+            files::ct_upload_cancel,
             settings::ct_settings_get,
             settings::ct_settings_set,
             settings::ct_set_project_root,
