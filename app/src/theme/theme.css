@@ -491,6 +491,26 @@ button, input, select, textarea { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .notice.error { border-color: var(--bad); color: var(--notice-ink, #ffd6dd); }
+
+/* ---------- desktop file drops (dropFiles.ts) ---------- */
+.drop-armed, .drop-refused { position: relative; }
+.drop-armed { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.drop-refused { outline: 2px dashed var(--muted); outline-offset: -4px; }
+.drop-armed::after, .drop-refused::after {
+  content: attr(data-drop-hint);
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  max-width: 80%; padding: 8px 14px; z-index: 5; pointer-events: none;
+  border: 1px solid var(--accent); border-radius: var(--radius);
+  background: var(--panel-raised); color: var(--ink);
+  font-size: 13px; text-align: center; box-shadow: 0 0 16px var(--frame-glow);
+}
+.drop-refused::after { border-color: var(--muted); color: var(--muted); }
+.notice.drop-prompt { cursor: default; display: flex; flex-direction: column; gap: 6px; min-width: 360px; bottom: 96px; }
+.drop-prompt code { margin-left: 2px; }
+.drop-prompt .drop-names { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-prompt .drop-actions { display: flex; align-items: center; gap: 8px; }
+.drop-prompt .drop-actions .muted { color: var(--muted); font-size: 12px; }
+.drop-prompt .spacer { flex: 1; }
 .workspace-name { appearance: none; -webkit-appearance: none; padding-right: 4px; }
 
 /* ---------- 2.0 feature build: shared controls ---------- */

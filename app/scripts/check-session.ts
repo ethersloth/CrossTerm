@@ -5,7 +5,7 @@
 import { contrast } from '../src/theme/colour';
 import { THEMES } from '../src/theme/themes';
 import { colourDistance, DISTINCT, resolveColours, sessionPalette, SESSION_SLOTS } from '../src/theme/sessionColors';
-import { cwdFromTitle, splitAnswer } from '../src/util/parse';
+import { cwdFromTitle, shellQuote, splitAnswer, sshDropDir } from '../src/util/parse';
 
 let failures = 0;
 let worst = Infinity;
@@ -62,6 +62,16 @@ eq(parts.map((x) => x.lang ?? 'text'), ['text', 'sh', 'text', 'file'], 'answer b
 eq(parts[3].code, 'a=1', 'file block body');
 eq(splitAnswer('```selection\nx\n').at(-1), { code: 'x', lang: 'selection' }, 'unterminated block while streaming');
 eq(splitAnswer('no code'), [{ text: 'no code' }], 'plain answer');
+// Where files dropped on an SSH terminal go (relative = from the login folder).
+eq(sshDropDir('~/Desktop/workspace'), { dir: 'Desktop/workspace', display: '~/Desktop/workspace' }, 'drop into ~/dir');
+eq(sshDropDir('~'), { dir: '.', display: '~' }, 'drop into ~');
+eq(sshDropDir('~/'), { dir: '.', display: '~' }, 'drop into ~/');
+eq(sshDropDir('/etc/config/'), { dir: '/etc/config/', display: '/etc/config/' }, 'drop into absolute dir');
+eq(sshDropDir(undefined).dir, '.', 'no reported folder → home');
+eq(sshDropDir('~bob/x').dir, '.', '~user → home, not a literal ~bob folder');
+eq(shellQuote('/home/g/a.txt'), '/home/g/a.txt', 'plain path unquoted');
+eq(shellQuote("/tmp/it's here"), "'/tmp/it'\\''s here'", 'quote and apostrophe');
+eq(shellQuote('/tmp/$(rm -rf ~)'), "'/tmp/$(rm -rf ~)'", 'no expansion in dropped names');
 if (failures) {
   console.log(`${failures} problem(s)`);
   process.exit(1);

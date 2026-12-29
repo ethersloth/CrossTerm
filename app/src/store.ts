@@ -77,6 +77,19 @@ export interface RemoteNav {
   selected: string | null;
 }
 
+/** Files dropped on an SSH terminal, waiting for the user to confirm the destination. */
+export interface DropPrompt {
+  sid: string;
+  /** Remote target string (profile id or alias:name). */
+  target: string;
+  label: string;
+  /** Directory handed to the backend: absolute, or relative to the login folder. */
+  dir: string;
+  /** The same folder as the user knows it (e.g. ~/Desktop/workspace). */
+  display: string;
+  files: string[];
+}
+
 export type Dialog =
   | { kind: 'profile'; profile: Profile }
   | { kind: 'settings' }
@@ -118,6 +131,7 @@ export interface State {
   /** An AI-proposed change waiting for review in the editor (never applied without a click). */
   review: { key: string; proposed: string; source: string } | null;
   notice: { kind: 'error' | 'info'; text: string } | null;
+  dropPrompt: DropPrompt | null;
 }
 
 const readJson = (key: string) => {
@@ -160,6 +174,7 @@ let state: State = {
   dialog: null,
   review: null,
   notice: null,
+  dropPrompt: null,
 };
 
 const subs = new Set<() => void>();

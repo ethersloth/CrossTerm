@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { cancelDrop, confirmDrop, installFileDrop } from './dropFiles';
 import { allThemes, setCustomThemes, themeById } from './theme/themes';
 import { appClasses, appVars, autoScheme, effectiveTheme } from './theme/appearance';
 import { fromStore } from './theme/custom';
@@ -213,6 +214,27 @@ function Notice() {
   );
 }
 
+/** Files dropped on an SSH terminal: confirm where they go before anything is copied. */
+function DropPromptBar() {
+  const p = useStore((s) => s.dropPrompt);
+  if (!p) return null;
+  const names = p.files.map((f) => f.split(/[\\/]/).pop()).join(', ');
+  return (
+    <div className="notice drop-prompt" role="dialog" aria-label="Upload dropped files">
+      <div>
+        Upload <b>{p.files.length === 1 ? '1 file' : `${p.files.length} files`}</b> to <b>{p.label}</b>:<code>{p.display}</code>?
+      </div>
+      <div className="drop-names" title={p.files.join('\n')}>{names}</div>
+      <div className="drop-actions">
+        <span className="muted">Existing files are never overwritten.</span>
+        <span className="spacer" />
+        <button className="btn primary" autoFocus onClick={() => void confirmDrop()}>Upload</button>
+        <button className="btn" onClick={cancelDrop}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function RightTabs() {
   const tab = useStore((s) => s.rightTab);
   return (
@@ -255,6 +277,7 @@ export function App() {
   const center = useRef<HTMLDivElement>(null);
   useShortcuts();
   useAppearance();
+  useEffect(() => installFileDrop(), []);
 
   // Git status refresh (cheap, local only).
   useEffect(() => {
@@ -277,6 +300,7 @@ export function App() {
         <div className={`app compact-app ws-${workspace}`}>
           <CompactApp />
           <Notice />
+          <DropPromptBar />
           <CrtFx />
         </div>
         <TerminalHost />
@@ -328,6 +352,7 @@ export function App() {
           <div className="col" style={{ gap: 8 }}>{rightCol}</div>
         </div>
         <Notice />
+        <DropPromptBar />
         <StatusBar />
         <CrtFx />
       </div>

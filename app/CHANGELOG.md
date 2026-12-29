@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Drag and drop files from the desktop
+- Drop files on an **SSH terminal** to upload them to the folder the shell
+  last reported (OSC 7 or the `user@host: dir` title; the home folder if it
+  never said). A bar names the connection and folder before anything is
+  copied, since the shell may be inside a nested ssh or sudo.
+- Drop on the **Remote** file browser to upload into the folder it shows.
+- Drop on a **local terminal** to type the shell-quoted paths at the prompt
+  (no Enter).
+- **Serial**: dropped files go out with ZModem when the device is waiting (rz).
+- Uploads never overwrite existing names; folders are skipped (files only),
+  256 MiB per file. The drop target is outlined with what will happen while
+  you drag. Desktop builds only.
+
 ### Network diagnostics
 - New dialog (pulse button): ping, traceroute, DNS lookup, TCP port check and
   the device's addresses, on every platform. Linux and Android use

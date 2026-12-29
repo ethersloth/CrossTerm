@@ -83,7 +83,7 @@ export function TermView({ sid, focus }: { sid: string; focus?: boolean }) {
     };
   }, [sid, exists, focus]);
   return (
-    <div className={`term-host ${themeClass}`} style={fx ? (JSON.parse(fx) as React.CSSProperties) : undefined} ref={host} onMouseDown={() => selectSession(sid)}>
+    <div className={`term-host ${themeClass}`} data-drop-sid={sid} style={fx ? (JSON.parse(fx) as React.CSSProperties) : undefined} ref={host} onMouseDown={() => selectSession(sid)}>
       <CrtFx />
     </div>
   );

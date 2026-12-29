@@ -364,7 +364,12 @@ fn remote_upload(st: &AppState, target: String, dir: String, files: Vec<String>)
     for f in files {
         let local = Path::new(&f);
         let Some(name) = local.file_name().and_then(|n| n.to_str()) else { continue };
-        let size = std::fs::metadata(local).map_err(err)?.len();
+        let meta = std::fs::metadata(local).map_err(err)?;
+        if meta.is_dir() {
+            problems.push(format!("{name}: folders are not uploaded (files only)"));
+            continue;
+        }
+        let size = meta.len();
         if size > MAX_UPLOAD {
             problems.push(format!("{name}: larger than 256 MiB"));
             continue;

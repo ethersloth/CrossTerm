@@ -411,7 +411,7 @@ function RemoteBrowser() {
   const switchTo = (t: string) => setState(follow ? { remoteTarget: t, selectedConn: t.startsWith('alias:') ? t : `profile:${t}` } : { remoteTarget: t });
 
   return (
-    <div className="panel-body tree remote-browser" style={{ paddingLeft: 4 }} onContextMenu={(e) => openMenu(e, [{ header: `${label}: ${dir || '…'}` }, ...folderItems])}>
+    <div className="panel-body tree remote-browser" style={{ paddingLeft: 4 }} data-drop-remote={target} data-drop-dir={dir} data-drop-live={live ? '1' : '0'} onContextMenu={(e) => openMenu(e, [{ header: `${label}: ${dir || '…'}` }, ...folderItems])}>
       <div className="remote-head sess-mark" style={sessStyle(colour)} title={`${label} · ${host}${nav?.listing ? '' : ''}`}>
         <span className={`dot ${live ? '' : link === 'connecting' ? 'warn' : 'off'}`} />
         {others.length ? (
