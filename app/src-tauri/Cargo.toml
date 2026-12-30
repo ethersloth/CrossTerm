@@ -37,6 +37,13 @@ tauri-plugin-opener = "2"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }
 
+[target.'cfg(windows)'.dependencies]
+# Windows OpenSSH cannot share a connection between the terminal, files and
+# metrics, and a console garbles ZModem, so SSH sessions use this client there.
+russh = "0.65.1"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
+
 [dev-dependencies]
+russh = "0.65.1"
 anthropic = { version = "0.3.0", default-features = false, features = ["rustls", "test-util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

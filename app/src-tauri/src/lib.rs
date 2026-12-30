@@ -12,6 +12,13 @@ mod media;
 mod profiles;
 mod secrets;
 mod sessions;
+// Tests also run on Linux, against the real OpenSSH and lrzsz.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zmodem;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod winssh;
 mod settings;
 mod diag;
 mod vpn;
@@ -25,7 +32,7 @@ mod telemetry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Mutex, RwLock};
 use tauri::Manager;
 
 pub type Res<T> = Result<T, String>;
@@ -41,7 +48,7 @@ pub struct AppState {
     /// Short private directory for OpenSSH control sockets (path length limits).
     pub control_dir: PathBuf,
     pub sessions: Mutex<HashMap<String, sessions::Session>>,
-    pub asks: Mutex<HashMap<String, Arc<Mutex<std::process::Child>>>>,
+    pub asks: Mutex<HashMap<String, ai::Ask>>,
     pub cpu_prev: Mutex<HashMap<String, Vec<(u64, u64)>>>,
     pub settings: Mutex<settings::Settings>,
     pub profiles_lock: Mutex<()>,
@@ -51,6 +58,23 @@ impl AppState {
     pub fn root(&self) -> PathBuf {
         self.root.read().unwrap().clone()
     }
+}
+
+/// `canonicalize`, without the `\\?\` prefix Windows adds: shells and many
+/// tools do not accept such a path as their working folder.
+pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    let c = p.canonicalize()?;
+    #[cfg(windows)]
+    {
+        let s = c.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{rest}")));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(c)
 }
 
 pub fn valid_id(id: &str) -> Res<()> {
@@ -72,7 +96,7 @@ pub fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
         return Err("path outside project root".into());
     }
     let joined = root.join(rel);
-    let real = if joined.exists() { joined.canonicalize().map_err(err)? } else { joined };
+    let real = if joined.exists() { canonical(&joined).map_err(err)? } else { joined };
     if real != root && !real.starts_with(root) {
         return Err("path outside project root".into());
     }
@@ -159,6 +183,12 @@ fn adopt_login_path() {
 }
 
 pub fn clean_command(cmd: &mut Command) {
+    // A GUI program's console children would each open a console window.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let (remove, set) = child_env();
     for k in remove {
         cmd.env_remove(k);
@@ -228,7 +258,7 @@ fn initial_root(saved: Option<PathBuf>) -> PathBuf {
         .or(saved.filter(|p| p.is_dir()))
         .or_else(home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    candidate.canonicalize().unwrap_or(candidate)
+    canonical(&candidate).unwrap_or(candidate)
 }
 
 /// The running app, for code without a handle (opening links on Android).
@@ -236,9 +266,15 @@ pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if let Some(code) = zmodem::helper_main() {
+        std::process::exit(code);
+    }
     // Before any other thread starts: set_var is not thread-safe.
     #[cfg(unix)]
     adopt_login_path();
+    #[cfg(windows)]
+    platform::adopt_tool_path();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(vpn::plugin()).plugin(keyboard::plugin());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_opener::init());
@@ -391,7 +427,7 @@ mod tests {
 
     #[test]
     fn paths_outside_root_are_refused() {
-        let root = std::env::temp_dir().canonicalize().unwrap();
+        let root = canonical(&std::env::temp_dir()).unwrap();
         assert!(inside(&root, "../etc/passwd").is_err());
         assert!(inside(&root, "/etc/passwd").is_err());
         assert!(inside(&root, "a/../../x").is_err());

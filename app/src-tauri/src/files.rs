@@ -2,7 +2,9 @@
 //! the user's already-authenticated SSH session. Remote operations never
 //! prompt, never install anything and only use POSIX sh + coreutils/BusyBox.
 
-use crate::sessions::{master_alive, ssh_args, ssh_for};
+use crate::sessions::ssh_for;
+#[cfg(not(windows))]
+use crate::sessions::{master_alive, ssh_args};
 use crate::{err, inside, sq, AppState, Res};
 use serde::Serialize;
 use std::path::Path;
@@ -157,9 +159,67 @@ pub(crate) fn remote_path_ok(p: &str) -> Res<()> {
     Ok(())
 }
 
+/// Windows: the open terminal's connection to this target, or why there is none.
+#[cfg(windows)]
+fn shared(st: &AppState, cfg: &crate::profiles::SshCfg, name: &str) -> Res<Arc<crate::winssh::Conn>> {
+    use crate::sessions::Live;
+    match crate::sessions::live(st, cfg) {
+        Live::Yes(c) => Ok(c),
+        Live::External => Err(format!("{name} uses SSH settings (such as ProxyCommand or port forwarding) that CrossTerm leaves to Windows' ssh, which cannot share its connection for files and metrics.")),
+        Live::No => Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login.")),
+    }
+}
+
+/// Fails with a readable reason unless transfers can use an open login.
+pub(crate) fn need_session(st: &AppState, target: &str) -> Res<()> {
+    let (cfg, name) = ssh_for(st, target)?;
+    #[cfg(windows)]
+    return shared(st, &cfg, &name).map(|_| ());
+    #[cfg(not(windows))]
+    {
+        if !master_alive(&cfg, &st.control_dir) {
+            return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) type RemoteChild = crate::winssh::Child;
+#[cfg(not(windows))]
+pub(crate) type RemoteChild = std::process::Child;
+
+/// Start a script on the target with streamed input (`upload`) or output.
+pub(crate) fn remote_spawn(st: &AppState, target: &str, script: &str, upload: bool) -> Res<RemoteChild> {
+    let (cfg, _name) = ssh_for(st, target)?;
+    let command = format!("sh -c {}", sq(script));
+    #[cfg(windows)]
+    {
+        let mut child = crate::winssh::spawn(shared(st, &cfg, &_name)?, command);
+        if upload {
+            child.stdout = None;
+        } else {
+            child.stdin = None;
+        }
+        Ok(child)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(crate::platform::ssh_program());
+        cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(command);
+        crate::clean_command(&mut cmd);
+        let (i, o) = if upload { (Stdio::piped(), Stdio::null()) } else { (Stdio::null(), Stdio::piped()) };
+        cmd.stdin(i).stdout(o).stderr(Stdio::piped()).spawn().map_err(err)
+    }
+}
+
 /// Run a script on the target over the existing master connection.
 pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<u8>>, secs: u64) -> Res<(i32, Vec<u8>, String)> {
     let (cfg, name) = ssh_for(st, target)?;
+    #[cfg(windows)]
+    return crate::winssh::exec_wait(shared(st, &cfg, &name)?, format!("sh -c {}", sq(script)), stdin, secs);
+    #[cfg(not(windows))]
+    {
     if !master_alive(&cfg, &st.control_dir) {
         return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
     }
@@ -167,6 +227,7 @@ pub fn remote_exec(st: &AppState, target: &str, script: &str, stdin: Option<Vec<
     // Always POSIX sh, whatever the login shell is (bash, fish, BusyBox ash...).
     cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(script)));
     crate::run_with_timeout(cmd, stdin, secs)
+    }
 }
 
 /// Lists any folder on this computer for the file browser of a local
@@ -405,7 +466,7 @@ pub struct UploadEvent {
 /// Remote side of one file: refuse existing names, write to a temporary
 /// name, and only rename it when exactly `size` bytes arrived. Anything else
 /// (cancel, dropped connection, full disk) removes the partial file.
-fn upload_script(dest: &str, size: u64) -> String {
+pub(crate) fn upload_script(dest: &str, size: u64) -> String {
     let (d, t) = (sq(dest), sq(&format!("{dest}.ct2tmp")));
     format!(
         "if [ -e {d} ] || [ -L {d} ]; then echo 'already exists' >&2; exit 9; fi; \
@@ -427,11 +488,7 @@ enum Sent {
 fn upload_one(app: &tauri::AppHandle, st: &AppState, target: &str, local: &Path, dest: &str, ev: &mut UploadEvent, cancel: &AtomicBool) -> Res<Sent> {
     use std::io::{Read, Write};
     use tauri::Emitter;
-    let (cfg, _) = ssh_for(st, target)?;
-    let mut cmd = Command::new(crate::platform::ssh_program());
-    cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(&upload_script(dest, ev.total))));
-    crate::clean_command(&mut cmd);
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(err)?;
+    let mut child = remote_spawn(st, target, &upload_script(dest, ev.total), true)?;
     let mut stdin = child.stdin.take().unwrap();
     let mut se = child.stderr.take().unwrap();
     // The control master holds these pipes too, so they may stay open after
@@ -533,10 +590,7 @@ fn remote_upload(app: tauri::AppHandle, st: &AppState, job: String, target: Stri
     use tauri::Emitter;
     crate::valid_id(&job)?;
     remote_path_ok(&dir)?;
-    let (cfg, name) = ssh_for(st, &target)?;
-    if !master_alive(&cfg, &st.control_dir) {
-        return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
-    }
+    need_session(st, &target)?;
     let cancel = Arc::new(AtomicBool::new(false));
     UPLOAD_JOBS.lock().unwrap().insert(job.clone(), cancel.clone());
     let mut done = vec![];

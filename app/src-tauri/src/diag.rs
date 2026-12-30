@@ -677,7 +677,7 @@ mod tests {
         assert!(p.iter().filter(|l| l.starts_with("Reply from 127.0.0.1")).count() == 2 || p.iter().any(|l| l.contains("system ping")), "{p:?}");
         let t = collect("trace", Opts { host: "127.0.0.1".into(), max_hops: Some(3), ..Default::default() });
         eprintln!("{t:#?}");
-        assert!(t.iter().any(|l| l.starts_with(" 1  127.0.0.1")), "{t:?}");
+        assert!(t.iter().any(|l| l.trim_start().starts_with("1 ") && l.trim_end().ends_with("127.0.0.1") || l.starts_with(" 1  127.0.0.1")), "{t:?}");
         let d = collect("dns", Opts { host: "localhost".into(), ..Default::default() });
         assert!(d.iter().any(|l| l.contains("127.0.0.1") || l.contains("::1")), "{d:?}");
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -688,7 +688,8 @@ mod tests {
         let c = collect("port", Opts { host: "127.0.0.1".into(), port: Some(port), ..Default::default() });
         assert!(c[0].contains("refused"), "{c:?}");
         let i = collect("ifaces", Opts::default());
-        assert!(i.iter().any(|l| l.contains("127.0.0.1/8")), "{i:?}");
+        // Windows shows ipconfig, which leaves out the loopback.
+        assert!(i.iter().any(|l| l.contains("127.0.0.1/8")) || (cfg!(windows) && i.iter().any(|l| l.contains("Windows IP"))), "{i:?}");
         let n = collect("dns", Opts { host: "no-such-host.invalid".into(), ..Default::default() });
         assert!(n[0].starts_with("Error:"), "{n:?}");
         assert!(check_host("-oProxyCommand=x").is_err() && check_host("a b").is_err());

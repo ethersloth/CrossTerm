@@ -50,7 +50,7 @@ fn slot() -> &'static Mutex<Option<Arc<Server>>> {
 }
 
 fn installed() -> bool {
-    let mut c = Command::new(BIN);
+    let mut c = crate::platform::tool(BIN);
     c.arg("--version");
     crate::run_with_timeout(c, None, 20).map(|(code, _, _)| code == 0).unwrap_or(false)
 }
@@ -159,7 +159,7 @@ fn start(app: &AppHandle) -> Res<Arc<Server>> {
     if let Some(s) = slot().lock().unwrap().as_ref().filter(|s| s.alive.load(Ordering::Relaxed)) {
         return Ok(s.clone());
     }
-    let mut cmd = Command::new(BIN);
+    let mut cmd = crate::platform::tool(BIN);
     crate::clean_command(&mut cmd);
     if let Some(h) = crate::home_dir() {
         cmd.current_dir(h);

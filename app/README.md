@@ -246,8 +246,22 @@ they were verified).
 
 `CT2_XFER_TRACE=/some/dir` writes the raw ZModem byte streams there for debugging.
 
+## Windows
+
+`npx tauri build --bundles nsis` makes the exe and installer (CI:
+`tauri-windows.yml`). Differences from Linux:
+
+- **SSH** uses a built-in client (`winssh.rs`), because Windows' OpenSSH cannot
+  share one login between the terminal, files, metrics and the AI host. It
+  reads the effective `~/.ssh/config` through `ssh -G` and uses `known_hosts`,
+  key files, the OpenSSH agent and jump hosts. Connections that need
+  ProxyCommand, port or agent forwarding, certificates, PKCS#11 or GSSAPI run
+  Windows' `ssh.exe` instead: the terminal works, files and metrics do not.
+- **ZModem** is built in (`zmodem.rs`) and works in SSH sessions.
+- **Local metrics** have no load average or CPU temperature.
+
 ## Not yet
 
-- Windows and macOS builds are untested; metrics readers are Linux-only.
+- macOS builds are untested; local metrics there are not read.
 - Telnet profiles from CrossTerm 1 are skipped on import.
 - Drag-and-drop panel docking.

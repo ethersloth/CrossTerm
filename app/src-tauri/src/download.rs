@@ -16,8 +16,7 @@
 //!   Cancelled, stalled or failed files leave nothing behind.
 //! - An existing local file is only replaced when the user chose Overwrite.
 
-use crate::files::{remote_exec, remote_path_ok, UploadEvent, UPLOAD_JOBS};
-use crate::sessions::{master_alive, ssh_args, ssh_for};
+use crate::files::{need_session, remote_exec, remote_path_ok, remote_spawn, UploadEvent, UPLOAD_JOBS};
 use crate::{err, sq, AppState, Res};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -264,7 +263,7 @@ enum Got {
 }
 
 /// The device side of one file: announce its size, then send it.
-fn send_script(remote: &str) -> String {
+pub(crate) fn send_script(remote: &str) -> String {
     let p = sq(remote);
     format!(
         "[ -f {p} ] || {{ echo 'not a regular file (or it is gone)' >&2; exit 3; }}; \
@@ -275,11 +274,7 @@ fn send_script(remote: &str) -> String {
 
 /// Streams one file into `part`. Progress is the bytes written here.
 fn fetch_one(app: &tauri::AppHandle, st: &AppState, target: &str, remote: &str, part: &Path, ev: &mut UploadEvent, cancel: &AtomicBool) -> Res<Got> {
-    let (cfg, _) = ssh_for(st, target)?;
-    let mut cmd = Command::new(crate::platform::ssh_program());
-    cmd.args(ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", sq(&send_script(remote))));
-    crate::clean_command(&mut cmd);
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(err)?;
+    let mut child = remote_spawn(st, target, &send_script(remote), false)?;
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();
     let (err_tx, err_rx) = std::sync::mpsc::channel::<String>();
@@ -400,10 +395,7 @@ fn fetch_one(app: &tauri::AppHandle, st: &AppState, target: &str, remote: &str, 
 
 fn download(app: tauri::AppHandle, st: &AppState, job: String, target: String, dest: String, wants: Vec<Want>) -> Res<DlResult> {
     crate::valid_id(&job)?;
-    let (cfg, name) = ssh_for(st, &target)?;
-    if !master_alive(&cfg, &st.control_dir) {
-        return Err(format!("No open SSH session to {name}. Connect a terminal first; it handles the login."));
-    }
+    need_session(st, &target)?;
     let dest = PathBuf::from(&dest);
     if !dest.is_absolute() {
         return Err("the destination must be a full path".into());
@@ -661,13 +653,13 @@ mod tests {
         std::fs::write(d.join("sub dir/.hidden/z"), b"").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc", d.join("sub dir/etc-link")).unwrap();
-        let root = d.join("sub dir").to_string_lossy().into_owned();
+        let root = d.join("sub dir").to_string_lossy().replace('\\', "/"); // devices use "/"
         let out = Command::new("sh").arg("-c").arg(walk_script(&[root.clone()])).output().unwrap();
         let (items, skipped) = parse_walk(&out.stdout, &[root], None).unwrap();
         let mut rels: Vec<_> = items.iter().map(|i| (i.rel.clone(), i.size)).collect();
         rels.sort();
         assert_eq!(rels, vec![("sub dir".into(), 0), ("sub dir/.hidden".into(), 0), ("sub dir/.hidden/z".into(), 0), ("sub dir/a.txt".into(), 5)]);
-        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert_eq!(skipped.len(), cfg!(unix) as usize, "{skipped:?}"); // the link, made on Unix only
         let _ = std::fs::remove_dir_all(&d);
     }
 

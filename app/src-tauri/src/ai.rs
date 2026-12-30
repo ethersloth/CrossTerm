@@ -54,7 +54,7 @@ pub fn check_endpoint(url: &str) -> Res<()> {
 }
 
 fn version_of(cmd: &str) -> Option<String> {
-    let mut c = Command::new(cmd);
+    let mut c = crate::platform::tool(cmd);
     crate::clean_command(&mut c);
     let out = c.arg("--version").stdin(Stdio::null()).output().ok()?;
     if !out.status.success() {
@@ -222,26 +222,69 @@ fn ai_host(st: &AppState) -> Option<String> {
     st.settings.lock().unwrap().ai_host.clone().filter(|h| !h.is_empty())
 }
 
+/// How a CLI provider is run.
+enum Runner {
+    Process(Command),
+    /// Windows: over an open terminal's connection (elsewhere ssh itself
+    /// shares it).
+    #[cfg(windows)]
+    Shared(Arc<crate::winssh::Conn>, String),
+}
+
+impl Runner {
+    fn wait(self, stdin: Option<Vec<u8>>, secs: u64) -> Res<(i32, Vec<u8>, String)> {
+        match self {
+            Runner::Process(c) => crate::run_with_timeout(c, stdin, secs),
+            #[cfg(windows)]
+            Runner::Shared(c, command) => crate::winssh::exec_wait(c, command, stdin, secs),
+        }
+    }
+}
+
+/// A running question, for cancelling it.
+pub enum Ask {
+    Process(Arc<Mutex<std::process::Child>>),
+    #[cfg(windows)]
+    Shared(#[allow(dead_code)] crate::winssh::Running),
+}
+
+impl Ask {
+    pub fn stop(self) {
+        match self {
+            Ask::Process(c) => {
+                let _ = c.lock().unwrap().kill();
+            }
+            // Dropping it closes the remote command's channel.
+            #[cfg(windows)]
+            Ask::Shared(_) => {}
+        }
+    }
+}
+
 /// ssh running a POSIX sh script on the target. Reuses an open terminal's
 /// connection when there is one; otherwise needs key login (never prompts).
-fn ssh_script(st: &AppState, target: &str, script: &str) -> Res<(Command, String)> {
+fn ssh_script(st: &AppState, target: &str, script: &str) -> Res<(Runner, String)> {
     let (cfg, label) = crate::sessions::ssh_for(st, target)?;
+    #[cfg(windows)]
+    if let crate::sessions::Live::Yes(c) = crate::sessions::live(st, &cfg) {
+        return Ok((Runner::Shared(c, format!("sh -c {}", crate::sq(script))), label));
+    }
     crate::sessions::missing_key(&cfg)?;
     let mut c = Command::new(crate::platform::ssh_program());
     c.args(crate::sessions::ssh_args(&cfg, &st.control_dir, false)?).arg(format!("sh -c {}", crate::sq(script)));
-    Ok((c, label))
+    Ok((Runner::Process(c), label))
 }
 
 /// The command for a CLI provider, on this device or on the AI host, plus its
 /// stdin and (for the AI host) the host's name.
-fn ai_command(st: &AppState, provider: &str, prompt: &str, for_completion: bool) -> Res<(Command, Option<String>, Option<String>)> {
+fn ai_command(st: &AppState, provider: &str, prompt: &str, for_completion: bool) -> Res<(Runner, Option<String>, Option<String>)> {
     match ai_host(st) {
         None => {
             let root = st.root();
             let (argv, stdin) = cli_argv(provider, &root.display().to_string(), prompt, for_completion, 100_000)?;
-            let mut c = Command::new(&argv[0]);
+            let mut c = crate::platform::tool(&argv[0]);
             c.args(&argv[1..]).current_dir(&root);
-            Ok((c, stdin, None))
+            Ok((Runner::Process(c), stdin, None))
         }
         Some(t) => {
             // Runs in the remote home folder; quoting roughly doubles an argument.
@@ -257,12 +300,16 @@ fn ai_command(st: &AppState, provider: &str, prompt: &str, for_completion: bool)
 fn remote_clis(st: &AppState, target: &str) -> Res<(String, Res<Vec<String>>)> {
     let script = format!("{REMOTE_PATH}for c in codex claude copilot; do command -v \"$c\" >/dev/null 2>&1 && echo \"$c\"; done; exit 0");
     let (cmd, label) = ssh_script(st, target, &script)?;
-    let found = match crate::run_with_timeout(cmd, None, 15) {
+    let found = match cmd.wait(None, 15) {
         Ok((0, out, _)) => Ok(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
         Ok((_, _, e)) => Err(remote_error(&label, &e)),
         Err(e) => Err(format!("{label}: {e}")),
     };
     Ok((label, found))
+}
+
+fn last_lines(e: &str) -> String {
+    e.trim().lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 /// A short, actionable message for an SSH failure to the AI host.
@@ -307,7 +354,35 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
         });
         return Ok(());
     }
-    let (mut cmd, stdin_prompt, remote) = ai_command(&st, &provider, &prompt, false)?;
+    let (runner, stdin_prompt, remote) = ai_command(&st, &provider, &prompt, false)?;
+    let mut cmd = match runner {
+        Runner::Process(c) => c,
+        #[cfg(windows)]
+        Runner::Shared(conn, command) => {
+            let (app1, rid1, mut pending) = (app.clone(), rid.clone(), vec![]);
+            let on_out = move |b: &[u8]| {
+                pending.extend_from_slice(b);
+                let text = crate::take_utf8(&mut pending);
+                if !text.is_empty() {
+                    let _ = app1.emit(&format!("ai-data-{rid1}"), text);
+                }
+            };
+            let (app2, rid2) = (app.clone(), rid.clone());
+            let done = move |r: Res<(i32, String)>| {
+                let (code, error) = match r {
+                    Ok((0, _)) => (Some(0), None),
+                    Ok((n, e)) => (Some(n), Some(last_lines(&e))),
+                    Err(e) => (None, Some(format!("{}: {e}", remote.unwrap_or_default()))),
+                };
+                app2.state::<AppState>().asks.lock().unwrap().remove(&rid2);
+                let _ = app2.emit(&format!("ai-done-{rid2}"), AiDone { code, error });
+            };
+            // Hold the lock until it is listed: it may finish at once.
+            let mut asks = st.asks.lock().unwrap();
+            asks.insert(rid, Ask::Shared(crate::winssh::exec_stream(conn, command, stdin_prompt.map(String::into_bytes), on_out, done)));
+            return Ok(());
+        }
+    };
     crate::clean_command(&mut cmd);
     let mut child = cmd
         .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -324,7 +399,7 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let child = Arc::new(Mutex::new(child));
-    st.asks.lock().unwrap().insert(rid.clone(), child.clone());
+    st.asks.lock().unwrap().insert(rid.clone(), Ask::Process(child.clone()));
     let err_buf = Arc::new(Mutex::new(String::new()));
     let eb = err_buf.clone();
     std::thread::spawn(move || {
@@ -352,7 +427,7 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
             match &remote {
                 // 255: ssh itself failed (login, network), not the CLI.
                 Some(label) if code == Some(255) => remote_error(label, &e),
-                _ => e.trim().lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+                _ => last_lines(&e),
             }
         });
         app.state::<AppState>().asks.lock().unwrap().remove(&rid);
@@ -363,8 +438,9 @@ pub fn ct_ai_ask(app: AppHandle, st: State<AppState>, rid: String, provider: Str
 
 #[tauri::command]
 pub fn ct_ai_cancel(st: State<AppState>, rid: String) {
-    if let Some(c) = st.asks.lock().unwrap().get(&rid) {
-        let _ = c.lock().unwrap().kill();
+    let ask = st.asks.lock().unwrap().remove(&rid);
+    if let Some(a) = ask {
+        a.stop();
     }
 }
 
@@ -396,7 +472,7 @@ pub async fn ct_ai_complete(app: AppHandle, prefix: String, suffix: String, lang
         p @ ("claude" | "codex") => {
             let prompt = format!("{COMPLETE_SYSTEM}\n\n{user}");
             let (cmd, stdin, _) = ai_command(&st, p, &prompt, true)?;
-            let (code, out, e) = tauri::async_runtime::spawn_blocking(move || crate::run_with_timeout(cmd, stdin.map(String::into_bytes), 90))
+            let (code, out, e) = tauri::async_runtime::spawn_blocking(move || cmd.wait(stdin.map(String::into_bytes), 90))
             .await
             .map_err(err)??;
             if code != 0 {
@@ -441,8 +517,13 @@ mod tests {
         }
         // The wrapper only echoes and execs its fixed argv.
         let (p, a, _) = setup_command("claude-login").unwrap();
-        assert_eq!(p, "sh");
-        assert_eq!(&a[3..], ["claude", "auth", "login"]);
+        if cfg!(windows) {
+            assert_eq!(p, "powershell.exe");
+            assert!(a[3].contains("'auth' 'login'"), "{}", a[3]);
+        } else {
+            assert_eq!(p, "sh");
+            assert_eq!(&a[3..], ["claude", "auth", "login"]);
+        }
     }
 
     #[test]
@@ -452,6 +533,7 @@ mod tests {
         // lib/node_modules does not exist yet: the prefix itself decides.
         assert!(writable(&d));
         std::fs::remove_dir_all(&d).unwrap();
+        #[cfg(unix)]
         if unsafe { libc::geteuid() } != 0 {
             assert!(!writable(std::path::Path::new("/usr")));
         }
@@ -515,12 +597,12 @@ impl Account {
 fn signed_in(id: &str) -> Option<bool> {
     match id {
         "codex" => {
-            let mut c = Command::new("codex");
+            let mut c = crate::platform::tool("codex");
             c.args(["login", "status"]);
             crate::run_with_timeout(c, None, 8).ok().map(|(code, _, _)| code == 0)
         }
         "claude" => {
-            let mut c = Command::new("claude");
+            let mut c = crate::platform::tool("claude");
             c.args(["auth", "status", "--json"]);
             let (_, out, _) = crate::run_with_timeout(c, None, 8).ok()?;
             let v: serde_json::Value = serde_json::from_slice(&out).ok()?;
@@ -571,9 +653,23 @@ pub async fn ct_ai_accounts() -> Accounts {
 /// echoed first so the tab shows exactly what runs.
 pub fn setup_command(action: &str) -> Res<(String, Vec<String>, String)> {
     let (argv, label) = setup_argv(action, user_npm_prefix)?;
+    #[cfg(windows)]
+    {
+        // PowerShell instead of sh. The .cmd launcher by its full path: plain
+        // `npm` would pick npm.ps1, which the default script policy blocks.
+        let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let program = crate::platform::find_tool(&argv[0]).map(|p| p.display().to_string()).unwrap_or_else(|| argv[0].clone());
+        let rest = argv[1..].iter().map(|a| q(a)).collect::<Vec<_>>().join(" ");
+        let script = format!("Write-Host {}; Write-Host ''; & {} {rest}; if ($?) {{ exit 0 }} elseif ($LASTEXITCODE) {{ exit $LASTEXITCODE }} else {{ exit 1 }}", q(&format!("> {}", argv.join(" "))), q(&program));
+        let args = ["-NoLogo", "-NoProfile", "-Command", &script].map(String::from).to_vec();
+        Ok(("powershell.exe".into(), args, label))
+    }
+    #[cfg(not(windows))]
+    {
     let mut args = vec!["-c".to_string(), "printf '$ %s\\n\\n' \"$*\"; exec \"$@\"".to_string(), "sh".to_string()];
     args.extend(argv);
     Ok(("sh".into(), args, label))
+    }
 }
 
 /// The argv for a setup action. `fallback_prefix` is asked for a user-owned
@@ -609,12 +705,16 @@ fn setup_argv(action: &str, fallback_prefix: impl Fn() -> Option<String>) -> Res
 /// None when npm's global prefix is writable; otherwise ~/.local (its bin
 /// directory is on the usual user PATH).
 fn user_npm_prefix() -> Option<String> {
-    let mut c = Command::new("npm");
+    let mut c = crate::platform::tool("npm");
     c.args(["config", "get", "prefix"]);
     let (code, out, _) = crate::run_with_timeout(c, None, 10).ok()?;
     let prefix = String::from_utf8_lossy(&out).trim().to_string();
     if code == 0 && !prefix.is_empty() && writable(std::path::Path::new(&prefix)) {
         return None;
+    }
+    if cfg!(windows) {
+        // Where npm's own installer puts global tools.
+        return std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("npm").display().to_string());
     }
     crate::home_dir().map(|h| h.join(".local").display().to_string())
 }
@@ -622,22 +722,26 @@ fn user_npm_prefix() -> Option<String> {
 /// Whether npm could install into this prefix: the lib/node_modules folder,
 /// or the nearest existing parent it would be created in, must be writable.
 fn writable(prefix: &std::path::Path) -> bool {
-    let mut p = prefix.join("lib").join("node_modules");
+    let mut p = if cfg!(windows) { prefix.join("node_modules") } else { prefix.join("lib").join("node_modules") };
     while !p.exists() {
         match p.parent() {
             Some(parent) => p = parent.to_path_buf(),
             None => return false,
         }
     }
-    #[cfg(unix)]
+    #[cfg(windows)]
+    {
+        // Permissions are lists here; trying is the only reliable check.
+        let t = p.join(format!(".crossterm-{}", std::process::id()));
+        let ok = std::fs::write(&t, "").is_ok();
+        let _ = std::fs::remove_file(&t);
+        ok
+    }
+    #[cfg(not(windows))]
     {
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
         // SAFETY: access() only reads the NUL-terminated path.
         unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::metadata(&p).map(|m| !m.permissions().readonly()).unwrap_or(false)
     }
 }
 
