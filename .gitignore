@@ -35,3 +35,7 @@
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Terminal session logs
+GregDebNas.txt
+YU23MAR2300047.txt
