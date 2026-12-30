@@ -541,7 +541,7 @@ for /d %%D in ("%VCToolsRedistDir%x64\Microsoft.VC*.CRT") do (
 if not defined CRT_DIR (
     echo.
     echo Error: Visual C++ runtime DLLs were not found under:
-    echo   %VCToolsRedistDir%x64
+    echo   !VCToolsRedistDir!x64
     exit /b 1
 )
 
