@@ -548,6 +548,7 @@ pub fn ct_save_copy(path: String, content: String) -> Res<()> {
 #[tauri::command]
 pub fn ct_reveal_path(path: String) -> Res<()> {
     let p = std::fs::canonicalize(&path).map_err(|_| "it is no longer there".to_string())?;
+    #[allow(unused_variables)]
     let dir = if p.is_dir() { p.clone() } else { p.parent().map(Path::to_path_buf).ok_or("no folder")? };
     #[cfg(target_os = "linux")]
     if !p.is_dir() {
@@ -563,8 +564,11 @@ pub fn ct_reveal_path(path: String) -> Res<()> {
     }
     #[cfg(target_os = "windows")]
     {
+        // canonicalize gives a \\?\ verbatim path, which Explorer does not accept.
+        let shown = p.to_string_lossy();
+        let shown = shown.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).unwrap_or_else(|| shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string());
         let mut c = Command::new("explorer");
-        c.arg(format!("/select,{}", p.display()));
+        c.arg(format!("/select,{shown}"));
         return c.spawn().map(|_| ()).map_err(err);
     }
     #[cfg(target_os = "macos")]

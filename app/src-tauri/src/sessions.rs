@@ -136,6 +136,7 @@ pub fn master_alive(cfg: &SshCfg, control: &Path) -> bool {
 
 /// Prewarm args: a background master that never prompts and never takes a
 /// terminal. Same ControlPath as the sessions, so they attach to it.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn prewarm_args(cfg: &SshCfg, control: &Path) -> Res<Vec<String>> {
     let mut a = ssh_args(cfg, control, false)?;
     let host = a.pop().unwrap();

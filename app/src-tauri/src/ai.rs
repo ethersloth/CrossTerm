@@ -629,9 +629,16 @@ fn writable(prefix: &std::path::Path) -> bool {
             None => return false,
         }
     }
-    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
-    // SAFETY: access() only reads the NUL-terminated path.
-    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    #[cfg(unix)]
+    {
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
+        // SAFETY: access() only reads the NUL-terminated path.
+        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(&p).map(|m| !m.permissions().readonly()).unwrap_or(false)
+    }
 }
 
 async fn get_json(url: String, key: Option<String>) -> Res<serde_json::Value> {
